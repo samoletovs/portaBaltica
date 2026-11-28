@@ -17,6 +17,8 @@ from typing import Any, Sequence
 from newsroom.pipeline import config
 from newsroom.pipeline.ids import slug_problem
 from newsroom.pipeline.models import Article, isoformat, utcnow
+from newsroom.pipeline.safety import UnregisteredSourceError, registry
+from newsroom.validator import is_servable as article_is_servable
 
 log = logging.getLogger(__name__)
 
@@ -39,13 +41,18 @@ _INDEX_SEARCHABLE_TEXT_MAX_CHARS = 4_000
 
 
 def _searchable_text(article: Any) -> str | None:
-    """Bounded text from content we may reproduce, never a tier C link-out."""
+    """Bounded article prose or registered, licensed tier B full text."""
     tier = article.get("tier") if isinstance(article, dict) else getattr(article, "tier", None)
     if tier == "A":
         body = article.get("body", []) if isinstance(article, dict) else article.body
         blocks = body if isinstance(body, list) else []
         fragments = []
         for block in blocks:
+            block_type = (
+                block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+            )
+            if block_type != "paragraph":
+                continue
             text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
             if isinstance(text, str):
                 fragments.append(text)
@@ -55,6 +62,15 @@ def _searchable_text(article: Any) -> str | None:
             if isinstance(article, dict)
             else article.syndicated
         )
+        source_id = syndicated.get("source_id") if isinstance(syndicated, dict) else None
+        if not isinstance(source_id, str) or not source_id:
+            return None
+        try:
+            source = registry().get(source_id)
+        except UnregisteredSourceError:
+            return None
+        if source.tier != "B" or source.rewrite_allowed or not source.licence.strip():
+            return None
         full_text = (
             syndicated.get("full_text")
             if isinstance(syndicated, dict)
@@ -600,7 +616,12 @@ class ArticleStore:
                 log.warning("could not backfill searchable text for %s", slug, exc_info=True)
                 entry.pop("searchable_text", None)
                 continue
-            if article is not None and article.get("tier") == entry.get("tier"):
+            if (
+                article is not None
+                and article.get("tier") == entry.get("tier")
+                and article.get("status") == "published"
+                and article_is_servable(article)
+            ):
                 searchable_text = _searchable_text(article)
                 if searchable_text is not None:
                     entry["searchable_text"] = searchable_text

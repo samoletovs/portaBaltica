@@ -258,6 +258,15 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
         asyncio.run(store.write_index(articles))
         return json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
 
+    def _servable_payload(self, article):
+        from newsroom.validator import CHECK_NAMES
+
+        payload = article.to_json()
+        payload["provenance"]["validator"]["checks"] = [
+            {"name": name, "passed": True} for name in CHECK_NAMES
+        ]
+        return payload
+
     def test_the_entry_carries_a_status(self, tmp_path):
         """The one that matters. Without it both guards are inert."""
         payload = self._index(tmp_path, [self._published()])
@@ -271,7 +280,11 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
 
     def test_tier_a_search_text_is_bounded_body_text(self, tmp_path):
         article = self._published(
-            body=[{"type": "paragraph", "text": "A unique finding appears only in the article body."}]
+            body=[
+                {"type": "paragraph", "text": "A unique finding appears only in the article body."},
+                {"type": "chart", "text": "Do not index this chart caption."},
+                {"type": "quote", "text": "Do not index this quoted text."},
+            ]
         )
         payload = self._index(tmp_path, [article])
 
@@ -285,8 +298,10 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
             persona=None,
             body=[{"type": "paragraph", "text": "Do not use this instead."}],
             syndicated={
+                "source_id": "ec_presscorner",
                 "attribution": "European Commission",
                 "original_url": "https://commission.europa.eu/example",
+                "snippet": "Do not index this snippet.",
                 "full_text": "The licensed press release body.",
                 "snippet_is_verbatim": True,
             },
@@ -294,6 +309,23 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
         payload = self._index(tmp_path, [article])
 
         assert payload["articles"][0]["searchable_text"] == "The licensed press release body."
+
+    def test_tier_b_search_text_requires_a_registered_tier_b_source(self, tmp_path):
+        article = self._published(
+            tier="B",
+            persona=None,
+            syndicated={
+                "source_id": "eurostat",
+                "attribution": "European Commission",
+                "original_url": "https://commission.europa.eu/example",
+                "full_text": "Do not index without a Tier B source licence.",
+                "snippet_is_verbatim": True,
+            },
+        )
+
+        payload = self._index(tmp_path, [article])
+
+        assert "searchable_text" not in payload["articles"][0]
 
     def test_tier_c_search_text_is_omitted_and_tier_a_text_is_capped(self, tmp_path):
         tier_c = self._published(
@@ -327,7 +359,7 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
             body=[Block(type="paragraph", text=f"Current published body. {'x' * 5_000}")]
         )
         store = ArticleStore(local_dir=tmp_path, account_url="")
-        asyncio.run(store.put(article))
+        asyncio.run(store.write_published(article.slug, self._servable_payload(article)))
         (tmp_path / "index.json").write_text(
             json.dumps({
                 "generated_at": article.created_at,
@@ -358,7 +390,7 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
             body=[Block(type="paragraph", text="The updated published finding.")]
         )
         store = ArticleStore(local_dir=tmp_path, account_url="")
-        asyncio.run(store.put(article))
+        asyncio.run(store.write_published(article.slug, self._servable_payload(article)))
         (tmp_path / "index.json").write_text(
             json.dumps({
                 "generated_at": article.created_at,
@@ -377,6 +409,60 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
 
         payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
         assert payload["articles"][0]["searchable_text"] == "The updated published finding."
+
+    def test_existing_search_text_is_removed_when_article_is_no_longer_published(self, tmp_path):
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._published()
+        published_payload = self._servable_payload(article)
+        published_payload["status"] = "retracted"
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, published_payload))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "A",
+                    "published_at": article.published_at,
+                    "searchable_text": "Previously published article text.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
+
+    def test_existing_search_text_is_removed_when_article_fails_servable_guard(self, tmp_path):
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._published()
+        unpublished_verdict = self._servable_payload(article)
+        unpublished_verdict["provenance"]["validator"]["checks"][0]["passed"] = False
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, unpublished_verdict))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "A",
+                    "published_at": article.published_at,
+                    "searchable_text": "Previously published article text.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
 
     def test_existing_search_text_is_removed_when_published_article_is_missing(self, tmp_path):
         from newsroom.pipeline.publish import ArticleStore
