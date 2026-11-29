@@ -23,6 +23,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, act } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -339,6 +340,22 @@ describe('GridStatePanel', () => {
     render(<GridStatePanel />);
     await screen.findByText(/Estonian grid|Estonian grid data unavailable/);
   }
+
+  it('keeps chart portal layers out of the tab order and names every chart stop', async () => {
+    await renderWith(payload);
+    const surface = screen.getByRole('application', { name: /Estonian grid, generation against demand/ });
+    expect(surface.getAttribute('tabindex')).toBe('0');
+    const layers = surface.querySelectorAll('g[class*="recharts-zIndex-layer_"]');
+    expect(layers.length).toBeGreaterThan(0);
+    for (const layer of layers) {
+      expect(layer.getAttribute('tabindex')).toBe('-1');
+    }
+
+    const stops = [...surface.querySelectorAll('[tabindex]'), surface]
+      .filter((element) => Number(element.getAttribute('tabindex')) >= 0);
+    expect(stops.length).toBeGreaterThan(0);
+    for (const stop of stops) expect(stop).toHaveAccessibleName();
+  });
 
   it('names Estonia in the heading, never "Baltic"', async () => {
     await renderWith(payload);
