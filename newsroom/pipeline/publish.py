@@ -39,6 +39,76 @@ _INDEX_CACHE_CONTROL = "public, max-age=60, must-revalidate"
 _ARTICLE_CACHE_CONTROL = "public, max-age=300"
 _INDEX_SEARCHABLE_TEXT_MAX_CHARS = 4_000
 
+#: Validator checks whose recorded pass is the provenance of reproduced tier B
+#: text: it byte-matched the archived feed bytes, it carries the registered
+#: attribution, and no prose of ours was mixed into it. Without them on record
+#: nothing shows where a card's ``full_text`` came from.
+_FULL_TEXT_PROVENANCE_CHECKS = (
+    "snippet_verbatim",
+    "attribution_present",
+    "no_rewrite_of_restricted_source",
+)
+
+
+def _bounded_search_text(text: str) -> str:
+    return " ".join(text.split())[:_INDEX_SEARCHABLE_TEXT_MAX_CHARS].rstrip()
+
+
+def _licensed_full_text(article: Any) -> str | None:
+    """Tier B ``full_text`` we are licensed to republish, or ``None``.
+
+    Fails closed. The registry must still license the source for verbatim
+    republication -- tier B, never rewritten, a declared licence, and not
+    ``research_only``, which ``syndicate`` never republishes -- and the
+    article's own provenance must show the text was copied verbatim from that
+    source and passed the validator's reproduction checks.
+    """
+    syndicated = article.get("syndicated") if isinstance(article, dict) else article.syndicated
+    if not isinstance(syndicated, dict):
+        return None
+    source_id = syndicated.get("source_id")
+    full_text = syndicated.get("full_text")
+    if not isinstance(source_id, str) or not source_id or not isinstance(full_text, str):
+        return None
+    try:
+        source = registry().get(source_id)
+    except UnregisteredSourceError:
+        return None
+    if (
+        source.tier != "B"
+        or source.rewrite_allowed
+        or source.research_only
+        or not source.licence.strip()
+        or syndicated.get("attribution") != source.attribution
+        or syndicated.get("snippet_is_verbatim") is not True
+    ):
+        return None
+
+    provenance = article.get("provenance") if isinstance(article, dict) else article.provenance
+    if not isinstance(provenance, dict):
+        return None
+    cited = provenance.get("sources")
+    if not isinstance(cited, list) or not any(
+        isinstance(entry, dict) and entry.get("source_id") == source_id for entry in cited
+    ):
+        return None
+    verdict = provenance.get("validator")
+    if not isinstance(verdict, dict) or verdict.get("passed") is not True:
+        return None
+    checks = verdict.get("checks")
+    if not isinstance(checks, list):
+        return None
+    recorded = [
+        check
+        for check in checks
+        if isinstance(check, dict) and check.get("name") in _FULL_TEXT_PROVENANCE_CHECKS
+    ]
+    if {check.get("name") for check in recorded} != set(_FULL_TEXT_PROVENANCE_CHECKS) or any(
+        check.get("passed") is not True for check in recorded
+    ):
+        return None
+    return full_text
+
 
 def _searchable_text(article: Any) -> str | None:
     """Bounded article prose or registered, licensed tier B full text."""
@@ -57,30 +127,14 @@ def _searchable_text(article: Any) -> str | None:
             if isinstance(text, str):
                 fragments.append(text)
     elif tier == "B":
-        syndicated = (
-            article.get("syndicated")
-            if isinstance(article, dict)
-            else article.syndicated
-        )
-        source_id = syndicated.get("source_id") if isinstance(syndicated, dict) else None
-        if not isinstance(source_id, str) or not source_id:
+        full_text = _licensed_full_text(article)
+        if full_text is None:
             return None
-        try:
-            source = registry().get(source_id)
-        except UnregisteredSourceError:
-            return None
-        if source.tier != "B" or source.rewrite_allowed or not source.licence.strip():
-            return None
-        full_text = (
-            syndicated.get("full_text")
-            if isinstance(syndicated, dict)
-            else None
-        )
-        fragments = [full_text] if isinstance(full_text, str) else []
+        fragments = [full_text]
     else:
         return None
 
-    return " ".join(" ".join(fragments).split())[:_INDEX_SEARCHABLE_TEXT_MAX_CHARS].rstrip()
+    return _bounded_search_text(" ".join(fragments))
 
 
 def _content_settings(cache_control: str) -> Any:
@@ -589,6 +643,8 @@ class ArticleStore:
         # Rebuild searchable text from the current published article on every
         # index write. Existing index text is untrusted: the article may have
         # changed, and an older or malformed value may exceed the current cap.
+        # It is removed only when the article is verified missing, unpublished,
+        # invalid or ineligible; a failed read keeps the bounded existing value.
         fresh_searchable_by_slug = {
             entry["slug"]: entry.get("searchable_text") for entry in fresh
         }
@@ -612,9 +668,25 @@ class ArticleStore:
                 continue
             try:
                 article = await asyncio.to_thread(self._read_published, slug)
-            except Exception:
-                log.warning("could not backfill searchable text for %s", slug, exc_info=True)
+            except ValueError:
+                # The document was read and is not an article (null, not an
+                # object, or not JSON): verified unservable, so not searchable.
+                log.warning("stored article %s is invalid; dropping its searchable text", slug)
                 entry.pop("searchable_text", None)
+                continue
+            except Exception:
+                # Unverified is not ineligible: a failed read must not erase
+                # text an earlier write verified. Keep it, still bounded.
+                log.warning(
+                    "could not re-verify searchable text for %s; keeping the indexed value",
+                    slug,
+                    exc_info=True,
+                )
+                previous = entry.get("searchable_text")
+                if isinstance(previous, str):
+                    entry["searchable_text"] = _bounded_search_text(previous)
+                else:
+                    entry.pop("searchable_text", None)
                 continue
             if (
                 article is not None
