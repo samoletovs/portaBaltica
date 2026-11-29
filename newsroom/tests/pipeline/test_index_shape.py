@@ -258,6 +258,15 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
         asyncio.run(store.write_index(articles))
         return json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
 
+    def _servable_payload(self, article):
+        from newsroom.validator import CHECK_NAMES
+
+        payload = article.to_json()
+        payload["provenance"]["validator"]["checks"] = [
+            {"name": name, "passed": True} for name in CHECK_NAMES
+        ]
+        return payload
+
     def test_the_entry_carries_a_status(self, tmp_path):
         """The one that matters. Without it both guards are inert."""
         payload = self._index(tmp_path, [self._published()])
@@ -268,6 +277,389 @@ class TestTheIndexCarriesTheStatusItsGuardsReadOn:
             "`isRenderableSummary` cannot withhold anything"
         )
         assert entry["status"] == "published"
+
+    def test_tier_a_search_text_is_bounded_body_text(self, tmp_path):
+        article = self._published(
+            body=[
+                {"type": "paragraph", "text": "A unique finding appears only in the article body."},
+                {"type": "chart", "text": "Do not index this chart caption."},
+                {"type": "quote", "text": "Do not index this quoted text."},
+            ]
+        )
+        payload = self._index(tmp_path, [article])
+
+        assert payload["articles"][0]["searchable_text"] == (
+            "A unique finding appears only in the article body."
+        )
+
+    def _licensed_tier_b(self, **overrides):
+        from newsroom.validator import CHECK_NAMES
+
+        fields = dict(
+            tier="B",
+            persona=None,
+            dek=None,
+            body=[],
+            syndicated={
+                "source_id": "ec_presscorner",
+                "attribution": "Source: European Commission",
+                "original_url": "https://ec.europa.eu/commission/presscorner/detail/en/ip_26_1234",
+                "snippet": "Do not index this snippet.",
+                "full_text": "The licensed press release body.",
+                "snippet_is_verbatim": True,
+            },
+            provenance={
+                "sources": [
+                    {"source_id": "ec_presscorner", "retrieved_at": "2026-08-24T00:00:00Z"}
+                ],
+                "generated_at": "2026-08-24T00:00:00Z",
+                "validator": {
+                    "passed": True,
+                    "checked_at": "2026-08-24T00:00:00Z",
+                    "checks": [{"name": name, "passed": True} for name in CHECK_NAMES],
+                },
+            },
+        )
+        fields.update(overrides)
+        return self._published(**fields)
+
+    def test_tier_b_search_text_uses_licensed_full_text_only(self, tmp_path):
+        article = self._licensed_tier_b(
+            body=[{"type": "paragraph", "text": "Do not use this instead."}],
+        )
+        payload = self._index(tmp_path, [article])
+
+        assert payload["articles"][0]["searchable_text"] == "The licensed press release body."
+
+    @pytest.mark.parametrize(
+        "unauthorize",
+        [
+            pytest.param(
+                lambda a: (
+                    a.syndicated.update(
+                        source_id="ecb_press", attribution="Source: European Central Bank"
+                    ),
+                    a.provenance.update(
+                        sources=[{"source_id": "ecb_press", "retrieved_at": "2026-08-24T00:00:00Z"}]
+                    ),
+                ),
+                id="research-only-source-is-never-republished",
+            ),
+            pytest.param(
+                lambda a: a.syndicated.update(attribution="European Commission"),
+                id="attribution-is-not-the-registered-one",
+            ),
+            pytest.param(
+                lambda a: a.syndicated.update(snippet_is_verbatim=False),
+                id="verbatim-copy-not-asserted",
+            ),
+            pytest.param(
+                lambda a: a.provenance.update(
+                    sources=[{"source_id": "eurostat", "retrieved_at": "2026-08-24T00:00:00Z"}]
+                ),
+                id="provenance-does-not-cite-the-source",
+            ),
+            pytest.param(
+                lambda a: a.provenance["validator"].update(checks=[]),
+                id="no-recorded-reproduction-checks",
+            ),
+            pytest.param(
+                lambda a: next(
+                    check
+                    for check in a.provenance["validator"]["checks"]
+                    if check["name"] == "snippet_verbatim"
+                ).update(passed=False),
+                id="full-text-not-byte-matched-to-the-archive",
+            ),
+        ],
+    )
+    def test_tier_b_full_text_without_licence_or_provenance_is_not_indexed(
+        self, tmp_path, unauthorize
+    ):
+        article = self._licensed_tier_b()
+        unauthorize(article)
+
+        payload = self._index(tmp_path, [article])
+
+        assert "searchable_text" not in payload["articles"][0]
+
+    def test_backfill_drops_tier_b_text_the_registry_does_not_license(self, tmp_path):
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._licensed_tier_b()
+        article.syndicated.update(
+            source_id="ecb_press", attribution="Source: European Central Bank"
+        )
+        article.provenance["sources"] = [
+            {"source_id": "ecb_press", "retrieved_at": "2026-08-24T00:00:00Z"}
+        ]
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, self._servable_payload(article)))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "B",
+                    "published_at": article.published_at,
+                    "searchable_text": "Previously indexed research-only text.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
+
+    def test_tier_b_search_text_requires_a_registered_tier_b_source(self, tmp_path):
+        article = self._published(
+            tier="B",
+            persona=None,
+            syndicated={
+                "source_id": "eurostat",
+                "attribution": "European Commission",
+                "original_url": "https://commission.europa.eu/example",
+                "full_text": "Do not index without a Tier B source licence.",
+                "snippet_is_verbatim": True,
+            },
+        )
+
+        payload = self._index(tmp_path, [article])
+
+        assert "searchable_text" not in payload["articles"][0]
+
+    def test_tier_c_search_text_is_omitted_and_tier_a_text_is_capped(self, tmp_path):
+        tier_c = self._published(
+            slug="tier-c-search-card",
+            tier="C",
+            persona=None,
+            syndicated={
+                "attribution": "ERR News",
+                "original_url": "https://news.err.ee/private-path-term",
+                "snippet": "A snippet-only search term.",
+                "full_text": "A full-text-only search term.",
+                "snippet_is_verbatim": True,
+            },
+        )
+        tier_a = self._published(
+            slug="tier-a-large-body",
+            body=[{"type": "paragraph", "text": "x" * 5_000}],
+        )
+
+        payload = self._index(tmp_path, [tier_c, tier_a])
+        entries = {entry["tier"]: entry for entry in payload["articles"]}
+
+        assert "searchable_text" not in entries["C"]
+        assert len(entries["A"]["searchable_text"]) == 4_000
+
+    def test_existing_search_text_is_rebuilt_and_capped_from_published_article(self, tmp_path):
+        from newsroom.pipeline.models import Block
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._published(
+            body=[Block(type="paragraph", text=f"Current published body. {'x' * 5_000}")]
+        )
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, self._servable_payload(article)))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "A",
+                    "published_at": article.published_at,
+                    "searchable_text": "obsolete body text " * 1_000,
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        searchable_text = payload["articles"][0]["searchable_text"]
+        assert len(searchable_text) == 4_000
+        assert searchable_text.startswith("Current published body.")
+        assert "obsolete body text" not in searchable_text
+
+    def test_existing_search_text_tracks_a_changed_published_body(self, tmp_path):
+        from newsroom.pipeline.models import Block
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._published(
+            body=[Block(type="paragraph", text="The updated published finding.")]
+        )
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, self._servable_payload(article)))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "A",
+                    "published_at": article.published_at,
+                    "searchable_text": "The superseded published finding.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert payload["articles"][0]["searchable_text"] == "The updated published finding."
+
+    def test_existing_search_text_is_removed_when_article_is_no_longer_published(self, tmp_path):
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._published()
+        published_payload = self._servable_payload(article)
+        published_payload["status"] = "retracted"
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, published_payload))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "A",
+                    "published_at": article.published_at,
+                    "searchable_text": "Previously published article text.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
+
+    def test_existing_search_text_is_removed_when_article_fails_servable_guard(self, tmp_path):
+        from newsroom.pipeline.publish import ArticleStore
+
+        article = self._published()
+        unpublished_verdict = self._servable_payload(article)
+        unpublished_verdict["provenance"]["validator"]["checks"][0]["passed"] = False
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        asyncio.run(store.write_published(article.slug, unpublished_verdict))
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": article.created_at,
+                "count": 1,
+                "articles": [{
+                    "slug": article.slug,
+                    "tier": "A",
+                    "published_at": article.published_at,
+                    "searchable_text": "Previously published article text.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
+
+    def test_existing_search_text_is_removed_when_published_article_is_missing(self, tmp_path):
+        from newsroom.pipeline.publish import ArticleStore
+
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": "2026-08-24T00:00:00Z",
+                "count": 1,
+                "articles": [{
+                    "slug": "orphaned-search-entry",
+                    "tier": "A",
+                    "published_at": "2026-08-24T00:00:00Z",
+                    "searchable_text": "unverified indexed content",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
+
+    @pytest.mark.parametrize(
+        ("indexed", "kept"),
+        [
+            pytest.param(
+                "Text verified by the last index write.",
+                "Text verified by the last index write.",
+                id="kept-as-is",
+            ),
+            pytest.param("y" * 5_000, "y" * 4_000, id="kept-within-the-cap"),
+        ],
+    )
+    def test_a_failed_published_read_keeps_existing_search_text(
+        self, tmp_path, monkeypatch, indexed, kept
+    ):
+        """A transient storage error is not evidence the article went away."""
+        from newsroom.pipeline.publish import ArticleStore
+
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": "2026-08-24T00:00:00Z",
+                "count": 1,
+                "articles": [{
+                    "slug": "estonia-s-unemployment-rate-at-6-6-in-june-2026-aae775",
+                    "tier": "A",
+                    "published_at": "2026-08-24T00:00:00Z",
+                    "searchable_text": indexed,
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        def unavailable(slug):
+            raise OSError(f"transient storage failure reading {slug}")
+
+        monkeypatch.setattr(store, "_read_published", unavailable)
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert payload["articles"][0]["searchable_text"] == kept
+
+    @pytest.mark.parametrize("stored", ["null", "[]", "{not json"])
+    def test_existing_search_text_is_removed_when_stored_article_is_invalid(
+        self, tmp_path, stored
+    ):
+        """A document that was read but is not an article is not a transient failure."""
+        from newsroom.pipeline.publish import ArticleStore
+
+        slug = "estonia-s-unemployment-rate-at-6-6-in-june-2026-aae775"
+        store = ArticleStore(local_dir=tmp_path, account_url="")
+        (tmp_path / f"{slug}.json").write_text(stored, encoding="utf-8")
+        (tmp_path / "index.json").write_text(
+            json.dumps({
+                "generated_at": "2026-08-24T00:00:00Z",
+                "count": 1,
+                "articles": [{
+                    "slug": slug,
+                    "tier": "A",
+                    "published_at": "2026-08-24T00:00:00Z",
+                    "searchable_text": "Text of an article that can no longer be read.",
+                }],
+            }),
+            encoding="utf-8",
+        )
+
+        asyncio.run(store.write_index([]))
+
+        payload = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
+        assert "searchable_text" not in payload["articles"][0]
 
     def test_the_status_is_one_the_guards_recognise(self, tmp_path):
         """Both consumers use an allow list, so a status they have never heard
