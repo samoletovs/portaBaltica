@@ -41,6 +41,20 @@ def test_should_reject_a_routing_entry_pointing_at_an_unknown_persona() -> None:
         PersonaRegistry.from_mapping(_document(routing={"economy": "marta"}))
 
 
+def test_should_reject_routing_to_an_editor() -> None:
+    document = _document()
+    document["personas"][0]["role"] = "editor"
+    with pytest.raises(InvalidPersonaConfigError, match="non-correspondent"):
+        PersonaRegistry.from_mapping(document)
+
+
+def test_should_reject_an_unknown_role() -> None:
+    document = _document()
+    document["personas"][0]["role"] = "unknown"
+    with pytest.raises(InvalidPersonaConfigError, match="invalid role"):
+        PersonaRegistry.from_mapping(document)
+
+
 def test_should_reject_a_byline_suffix_that_is_not_the_disclosure_token() -> None:
     # The validator looks for this exact substring. Changing it here without
     # changing the validator would silently disable the disclosure gate.

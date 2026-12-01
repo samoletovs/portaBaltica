@@ -656,6 +656,9 @@ def check_byline_discloses_ai(context: ValidationContext) -> CheckResult:
     except PersonaError as exc:
         return CheckResult(name, False, str(exc))
 
+    if expected.role != "correspondent":
+        return CheckResult(name, False, f"persona {persona_id!r} is not a correspondent")
+
     byline = persona.get("byline")
     if not isinstance(byline, str) or not byline.strip():
         return CheckResult(name, False, f"persona {persona_id!r} has no byline")

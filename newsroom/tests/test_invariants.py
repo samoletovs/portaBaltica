@@ -208,7 +208,20 @@ def test_the_schema_persona_enum_matches_the_shipped_correspondents(
 ) -> None:
     schema_ids = set(schema["properties"]["persona"]["properties"]["id"]["enum"])
 
-    assert schema_ids == set(personas.ids())
+    assert len(personas.correspondent_ids()) == 5
+    assert schema_ids == set(personas.correspondent_ids())
+
+
+def test_schema_rejects_non_correspondent_personas(
+    schema: dict[str, Any], personas: PersonaRegistry
+) -> None:
+    id_schema = schema["properties"]["persona"]["properties"]["id"]
+    validator = Draft202012Validator(id_schema)
+    for persona_id in personas.correspondent_ids():
+        assert validator.is_valid(persona_id)
+    for persona_id in set(personas.ids()) - set(personas.correspondent_ids()):
+        assert not validator.is_valid(persona_id)
+    assert not validator.is_valid("not-in-the-roster")
 
 
 # ── the schema contract ─────────────────────────────────────────────────

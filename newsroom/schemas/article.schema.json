@@ -71,7 +71,7 @@
       "description": "Absent on tier B and C, which carry no byline because we did not write them.",
       "required": ["id", "name", "beat"],
       "properties": {
-        "id": { "enum": ["nida", "akmensrags", "kolka", "ristna", "irbene", "saulkrasti"] },
+        "id": { "enum": ["nida", "akmensrags", "kolka", "ristna", "irbene"] },
         "name": { "type": "string" },
         "beat": { "type": "string" },
         "byline": {

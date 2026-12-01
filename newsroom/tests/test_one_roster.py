@@ -92,11 +92,12 @@ class TestOneRoster:
         frontend = _frontend_roster()
         missing = [
             persona_id
-            for persona_id in personas.ids()
-            if persona_id != EDITOR_ID and persona_id not in frontend
+            for persona_id in personas.correspondent_ids()
+            if persona_id not in frontend
         ]
 
         assert not missing, f"no correspondent entry in correspondents.ts for {missing}"
+        assert set(frontend) == set(personas.correspondent_ids())
 
     def test_the_editor_has_one_name(self, personas: PersonaRegistry) -> None:
         """personas.yaml, desk.py and editorial.ts, checked together."""
