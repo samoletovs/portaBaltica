@@ -652,7 +652,7 @@ def check_byline_discloses_ai(context: ValidationContext) -> CheckResult:
         return CheckResult(name, False, f"persona id {persona_id!r} is not a string")
 
     try:
-        expected = context.personas.get(persona_id)
+        expected = context.personas.get_correspondent(persona_id)
     except PersonaError as exc:
         return CheckResult(name, False, str(exc))
 

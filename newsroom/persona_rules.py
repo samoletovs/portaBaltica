@@ -62,12 +62,13 @@ class ForbiddenClaim:
 
 @dataclass(frozen=True, slots=True)
 class Persona:
-    """One AI correspondent."""
+    """One AI newsroom persona."""
 
     id: str
     name: str
     beat: str
     sections: tuple[str, ...]
+    role: str = "correspondent"
     landmark: str | None = None
     #: What this correspondent is oriented to look for. Competence, never
     #: biography: it has not held a job or been anywhere, and describing it as
@@ -80,10 +81,13 @@ class Persona:
     @property
     def byline(self) -> str:
         """``Nida · AI correspondent, Economy & Labour``."""
-        return f"{self.name}{BYLINE_SEPARATOR}{AI_DISCLOSURE}, {self.beat}"
+        disclosure = AI_DISCLOSURE if self.role == "correspondent" else "AI editor"
+        return f"{self.name}{BYLINE_SEPARATOR}{disclosure}, {self.beat}"
 
     def as_article_persona(self) -> dict[str, str]:
         """The persona block as it appears in an article document."""
+        if self.role != "correspondent":
+            raise UnknownPersonaError(f"persona {self.id!r} is not a correspondent")
         return {"id": self.id, "name": self.name, "beat": self.beat, "byline": self.byline}
 
 
@@ -248,6 +252,10 @@ class PersonaRegistry:
                 raise InvalidPersonaConfigError(
                     f"routing sends section {section!r} to unknown persona {persona_id!r}"
                 )
+            if personas[persona_id].role != "correspondent":
+                raise InvalidPersonaConfigError(
+                    f"routing sends section {section!r} to {persona_id!r}, which is not a correspondent"
+                )
             routing[section] = persona_id
 
         shared = document.get("shared") or {}
@@ -281,11 +289,21 @@ class PersonaRegistry:
     def ids(self) -> tuple[str, ...]:
         return tuple(self._personas)
 
+    @property
+    def correspondents(self) -> tuple[Persona, ...]:
+        return tuple(persona for persona in self if persona.role == "correspondent")
+
     def get(self, persona_id: str) -> Persona:
         try:
             return self._personas[persona_id]
         except KeyError:
             raise UnknownPersonaError(f"no persona {persona_id!r}") from None
+
+    def get_correspondent(self, persona_id: str) -> Persona:
+        persona = self.get(persona_id)
+        if persona.role != "correspondent":
+            raise UnknownPersonaError(f"persona {persona_id!r} is not a correspondent")
+        return persona
 
     @property
     def routing(self) -> Mapping[str, str]:
@@ -325,7 +343,7 @@ class PersonaRegistry:
 
     def byline_for(self, persona_id: str) -> str:
         """Build the byline. Never accept one supplied by a model."""
-        return self.get(persona_id).byline
+        return self.get_correspondent(persona_id).byline
 
     def byline_for_section(self, section: str) -> str:
         return self.persona_for_section(section).byline
@@ -362,7 +380,7 @@ class PersonaRegistry:
         article attributed to a correspondent we do not have is not a style
         problem — it is a fabricated byline.
         """
-        persona = self.get(persona_id)
+        persona = self.get_correspondent(persona_id)
         problems: list[str] = []
 
         expected_byline = persona.byline
@@ -386,6 +404,10 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
     if not isinstance(persona_id, str) or not persona_id.strip():
         raise InvalidPersonaConfigError(f"persona #{index} has no usable `id`")
 
+    role = entry.get("role", "correspondent")
+    if role not in ("correspondent", "editor"):
+        raise InvalidPersonaConfigError(f"persona {persona_id!r}: invalid `role` {role!r}")
+
     for required in ("name", "beat"):
         value = entry.get(required)
         if not isinstance(value, str) or not value.strip():
@@ -404,6 +426,7 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
         name=str(entry["name"]),
         beat=str(entry["beat"]),
         sections=tuple(str(section) for section in raw_sections),
+        role=role,
         landmark=str(entry["landmark"]) if entry.get("landmark") is not None else None,
         expertise=tuple(str(item) for item in (entry.get("expertise") or [])),
         trained_on=str(entry["trained_on"]) if entry.get("trained_on") is not None else None,

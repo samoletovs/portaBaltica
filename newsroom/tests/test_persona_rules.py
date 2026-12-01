@@ -96,7 +96,7 @@ def test_should_build_a_byline_that_discloses_ai_authorship(
 def test_should_build_a_disclosed_byline_for_every_correspondent(
     personas: PersonaRegistry,
 ) -> None:
-    for persona in personas:
+    for persona in personas.correspondents:
         assert AI_DISCLOSURE in persona.byline
         assert persona.byline.startswith(persona.name)
         assert persona.byline.endswith(persona.beat)
@@ -120,6 +120,36 @@ def test_should_route_deterministically(personas: PersonaRegistry) -> None:
     first = [personas.persona_for_section("economy").id for _ in range(5)]
 
     assert set(first) == {"nida"}
+
+
+def test_correspondents_and_editor_have_distinct_roles(personas: PersonaRegistry) -> None:
+    assert {p.id: p.name for p in personas.correspondents} == {
+        "nida": "Ilze Nida",
+        "akmensrags": "Marek Akmeņrags",
+        "kolka": "Gintaras Kolka",
+        "ristna": "Kadri Ristna",
+        "irbene": "Rasa Irbene",
+    }
+    editor = personas.get("saulkrasti")
+    assert editor.role == "editor"
+    assert editor.byline == "Dace Saulkrasti · AI editor, Editorial Review"
+    assert personas.accountable_editor not in {p.name for p in personas.correspondents}
+    with pytest.raises(UnknownPersonaError, match="not a correspondent"):
+        personas.byline_for(editor.id)
+
+
+def test_should_reject_routing_to_an_editor() -> None:
+    document = _document()
+    document["personas"][0]["role"] = "editor"
+    with pytest.raises(InvalidPersonaConfigError, match="not a correspondent"):
+        PersonaRegistry.from_mapping(document)
+
+
+def test_should_reject_unknown_persona_roles() -> None:
+    document = _document()
+    document["personas"][0]["role"] = "correspondant"
+    with pytest.raises(InvalidPersonaConfigError, match="role"):
+        PersonaRegistry.from_mapping(document)
 
 
 # ── forbidden claims ────────────────────────────────────────────────────

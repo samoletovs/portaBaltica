@@ -105,6 +105,8 @@ describe('Correspondent bio page', () => {
     // The names read as people now, so the denial has to be explicit rather
     // than implied by an obviously non-human name.
     expect(screen.getByText(/There is nobody of this name/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Dace Saulkrasti' }).getAttribute('href'))
+      .toBe('/newsroom#editor-heading');
   });
 
   it('names the datasets it works from', () => {

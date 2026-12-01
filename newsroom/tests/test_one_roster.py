@@ -73,17 +73,7 @@ class TestOneRoster:
         """The seam that broke: two rosters, one repaired on render."""
         frontend = _frontend_roster()
 
-        drifted = {
-            persona_id: (personas.get(persona_id).name, frontend[persona_id])
-            for persona_id in personas.ids()
-            if persona_id in frontend
-            and personas.get(persona_id).name != frontend[persona_id]
-        }
-
-        assert not drifted, (
-            "personas.yaml and correspondents.ts disagree, so the stored byline "
-            f"and the rendered one are different names: {drifted}"
-        )
+        assert frontend == {persona.id: persona.name for persona in personas.correspondents}
 
     def test_every_correspondent_reaches_the_browser(
         self, personas: PersonaRegistry
