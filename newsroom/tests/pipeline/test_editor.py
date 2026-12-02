@@ -25,6 +25,7 @@ from newsroom.pipeline.editor import (
 from newsroom.pipeline.publish import is_servable
 from newsroom.pipeline.syndicate import syndicate
 from newsroom.pipeline.write import StubWriter
+from newsroom.persona_rules import PersonaRegistry, UnknownPersonaError
 from newsroom.tests.pipeline.test_syndicate import SNIPPET, feed_item
 
 
@@ -32,6 +33,25 @@ def tier_c_card():
     cards = syndicate([feed_item()], raw_descriptions={"lsm-1": SNIPPET})
     assert len(cards) == 1
     return cards[0]
+
+
+@pytest.mark.parametrize("entrypoint", ["_editor_byline", "_system_prompt"])
+def test_editor_entrypoints_reject_a_correspondent(entrypoint, monkeypatch):
+    from newsroom.pipeline import editor
+
+    registry = PersonaRegistry.from_mapping({
+        "version": 1,
+        "personas": [{
+            "id": editor.EDITOR_PERSONA_ID,
+            "name": "Dace Saulkrasti",
+            "beat": "Editorial Review",
+            "sections": ["government"],
+        }],
+        "routing": {"government": editor.EDITOR_PERSONA_ID},
+    })
+    monkeypatch.setattr(editor, "personas", lambda: registry)
+    with pytest.raises(UnknownPersonaError, match="not an editor"):
+        getattr(editor, entrypoint)()
 
 
 @dataclass

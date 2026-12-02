@@ -261,12 +261,12 @@ def _validator_passed(article: Article) -> bool:
 
 
 def _editor_byline() -> str:
-    persona = personas().get(EDITOR_PERSONA_ID)
+    persona = personas().get_editor(EDITOR_PERSONA_ID)
     return persona.byline
 
 
 def _system_prompt() -> str:
-    persona = personas().get(EDITOR_PERSONA_ID)
+    persona = personas().get_editor(EDITOR_PERSONA_ID)
     expertise = "\n".join(f"- {item}" for item in persona.expertise)
     return "\n".join(
         [

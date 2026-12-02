@@ -9,6 +9,7 @@ import pytest
 from newsroom.persona_rules import (
     AI_DISCLOSURE,
     InvalidPersonaConfigError,
+    Persona,
     PersonaRegistry,
     UnknownPersonaError,
 )
@@ -141,6 +142,7 @@ def test_correspondents_and_editor_have_distinct_roles(personas: PersonaRegistry
 def test_should_reject_routing_to_an_editor() -> None:
     document = _document()
     document["personas"][0]["role"] = "editor"
+    document["personas"][0]["expertise"] = ["Editorial review"]
     with pytest.raises(InvalidPersonaConfigError, match="not a correspondent"):
         PersonaRegistry.from_mapping(document)
 
@@ -149,6 +151,53 @@ def test_should_reject_unknown_persona_roles() -> None:
     document = _document()
     document["personas"][0]["role"] = "correspondant"
     with pytest.raises(InvalidPersonaConfigError, match="role"):
+        PersonaRegistry.from_mapping(document)
+
+
+def test_should_reject_non_string_role_that_compares_equal() -> None:
+    class PretendEditor:
+        def __eq__(self, other: object) -> bool:
+            return other == "editor"
+
+    document = _document()
+    document["personas"][0]["role"] = PretendEditor()
+    with pytest.raises(InvalidPersonaConfigError, match="role"):
+        PersonaRegistry.from_mapping(document)
+
+
+@pytest.mark.parametrize("role", ["unknown", None, 42])
+def test_should_reject_invalid_roles_on_direct_persona_construction(role: Any) -> None:
+    with pytest.raises(InvalidPersonaConfigError, match="role"):
+        Persona(id="x", name="Example", beat="Example", sections=("economy",), role=role)
+
+
+@pytest.mark.parametrize("expertise", [None, [], "not a list", [""], [42]])
+def test_should_reject_editor_without_usable_expertise(expertise: Any) -> None:
+    document = _document()
+    document["personas"].append({
+        "id": "editor",
+        "name": "Editor",
+        "beat": "Editorial Review",
+        "sections": ["economy"],
+        "role": "editor",
+        "expertise": expertise,
+    })
+    with pytest.raises(InvalidPersonaConfigError, match="expertise"):
+        PersonaRegistry.from_mapping(document)
+
+
+def test_should_reject_multiple_editors() -> None:
+    document = _document()
+    editor = {
+        "id": "editor",
+        "name": "Editor",
+        "beat": "Editorial Review",
+        "sections": ["economy"],
+        "role": "editor",
+        "expertise": ["Editorial review"],
+    }
+    document["personas"].extend([editor, {**editor, "id": "another-editor"}])
+    with pytest.raises(InvalidPersonaConfigError, match="more than one editor"):
         PersonaRegistry.from_mapping(document)
 
 

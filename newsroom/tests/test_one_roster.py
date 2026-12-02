@@ -73,7 +73,15 @@ class TestOneRoster:
         """The seam that broke: two rosters, one repaired on render."""
         frontend = _frontend_roster()
 
+        assert len(personas.correspondents) == 5
+        assert {persona.id for persona in personas.correspondents} == {
+            "nida", "akmensrags", "kolka", "ristna", "irbene",
+        }
         assert frontend == {persona.id: persona.name for persona in personas.correspondents}
+        assert [(persona.id, persona.name) for persona in personas if persona.role == "editor"] == [
+            (EDITOR_ID, "Dace Saulkrasti")
+        ]
+        assert set(personas.ids()) == set(frontend) | {EDITOR_ID}
 
     def test_every_correspondent_reaches_the_browser(
         self, personas: PersonaRegistry
