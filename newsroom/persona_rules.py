@@ -31,6 +31,9 @@ DEFAULT_PERSONAS_PATH: Final[Path] = Path(__file__).resolve().parent / "personas
 #: ``byline_discloses_ai`` check looks for exactly this substring.
 AI_DISCLOSURE: Final[str] = "AI correspondent"
 
+EDITOR_PERSONA_ID: Final[str] = "saulkrasti"
+EDITOR_PERSONA_NAME: Final[str] = "Dace Saulkrasti"
+
 #: Separator between the correspondent's name and its disclosure.
 BYLINE_SEPARATOR: Final[str] = " · "
 
@@ -245,6 +248,11 @@ class PersonaRegistry:
 
         if sum(persona.role == "editor" for persona in personas.values()) > 1:
             raise InvalidPersonaConfigError("personas config has more than one editor")
+        editor = personas.get(EDITOR_PERSONA_ID)
+        if editor is None or editor.role != "editor" or editor.name != EDITOR_PERSONA_NAME:
+            raise InvalidPersonaConfigError(
+                f"personas config requires editor {EDITOR_PERSONA_ID!r} named {EDITOR_PERSONA_NAME!r}"
+            )
 
         raw_routing = document.get("routing")
         if not isinstance(raw_routing, Mapping) or not raw_routing:
@@ -467,6 +475,8 @@ __all__ = [
     "AI_DISCLOSURE",
     "BYLINE_SEPARATOR",
     "DEFAULT_PERSONAS_PATH",
+    "EDITOR_PERSONA_ID",
+    "EDITOR_PERSONA_NAME",
     "ForbiddenClaim",
     "InvalidPersonaConfigError",
     "LIVED_EXPERIENCE_CLAIMS",

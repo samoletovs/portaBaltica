@@ -39,17 +39,9 @@ def tier_c_card():
 def test_editor_entrypoints_reject_a_correspondent(entrypoint, monkeypatch):
     from newsroom.pipeline import editor
 
-    registry = PersonaRegistry.from_mapping({
-        "version": 1,
-        "personas": [{
-            "id": editor.EDITOR_PERSONA_ID,
-            "name": "Dace Saulkrasti",
-            "beat": "Editorial Review",
-            "sections": ["government"],
-        }],
-        "routing": {"government": editor.EDITOR_PERSONA_ID},
-    })
+    registry = PersonaRegistry.load()
     monkeypatch.setattr(editor, "personas", lambda: registry)
+    monkeypatch.setattr(editor, "EDITOR_PERSONA_ID", "nida")
     with pytest.raises(UnknownPersonaError, match="not an editor"):
         getattr(editor, entrypoint)()
 

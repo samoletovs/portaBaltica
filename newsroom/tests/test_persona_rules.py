@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import yaml
 
 from newsroom.persona_rules import (
     AI_DISCLOSURE,
+    DEFAULT_PERSONAS_PATH,
     InvalidPersonaConfigError,
     Persona,
     PersonaRegistry,
@@ -26,6 +28,14 @@ def _document(**overrides: Any) -> dict[str, Any]:
                 "beat": "Economy & Labour",
                 "sections": ["economy"],
                 "voice": {"summary": "Patient."},
+            },
+            {
+                "id": "saulkrasti",
+                "name": "Dace Saulkrasti",
+                "beat": "Editorial Review",
+                "sections": ["government"],
+                "role": "editor",
+                "expertise": ["Editorial review"],
             }
         ],
         "routing": {"economy": "nida"},
@@ -141,8 +151,7 @@ def test_correspondents_and_editor_have_distinct_roles(personas: PersonaRegistry
 
 def test_should_reject_routing_to_an_editor() -> None:
     document = _document()
-    document["personas"][0]["role"] = "editor"
-    document["personas"][0]["expertise"] = ["Editorial review"]
+    document["routing"]["economy"] = "saulkrasti"
     with pytest.raises(InvalidPersonaConfigError, match="not a correspondent"):
         PersonaRegistry.from_mapping(document)
 
@@ -199,6 +208,29 @@ def test_should_reject_multiple_editors() -> None:
     document["personas"].extend([editor, {**editor, "id": "another-editor"}])
     with pytest.raises(InvalidPersonaConfigError, match="more than one editor"):
         PersonaRegistry.from_mapping(document)
+
+
+@pytest.mark.parametrize("change", ["missing", "id", "name", "role"])
+def test_should_reject_missing_or_mismatched_editor(change: str) -> None:
+    document = yaml.safe_load(DEFAULT_PERSONAS_PATH.read_text(encoding="utf-8"))
+    editor = next(persona for persona in document["personas"] if persona["id"] == "saulkrasti")
+    if change == "missing":
+        document["personas"].remove(editor)
+    elif change == "id":
+        editor["id"] = "another-editor"
+    elif change == "name":
+        editor["name"] = "Another Editor"
+    else:
+        editor["role"] = "correspondent"
+
+    with pytest.raises(InvalidPersonaConfigError, match="editor"):
+        PersonaRegistry.from_mapping(document)
+
+
+def test_shipped_editor_configuration_is_accepted() -> None:
+    document = yaml.safe_load(DEFAULT_PERSONAS_PATH.read_text(encoding="utf-8"))
+    editor = PersonaRegistry.from_mapping(document).get_editor("saulkrasti")
+    assert editor.name == "Dace Saulkrasti"
 
 
 # ── forbidden claims ────────────────────────────────────────────────────

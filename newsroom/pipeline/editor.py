@@ -22,6 +22,7 @@ import httpx
 from openai import BadRequestError
 
 from newsroom.fencing import build_untrusted_prompt
+from newsroom.persona_rules import EDITOR_PERSONA_ID
 from newsroom.pipeline import config
 from newsroom.pipeline.models import Article
 from newsroom.pipeline.safety import personas
@@ -29,7 +30,6 @@ from newsroom.pipeline.write.llm import LlmWriter
 
 log = logging.getLogger(__name__)
 
-EDITOR_PERSONA_ID = "saulkrasti"
 EDITOR_COMPLETION_TOKENS = 220
 EDITOR_PROMPT_VERSION = "editor-agent-v1"
 MESSAGE_MAX_CHARS = 4096
