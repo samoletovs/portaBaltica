@@ -25,6 +25,7 @@ that pin reaches ``personas.yaml`` too, and neither file can drift alone.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -67,6 +68,26 @@ def personas() -> PersonaRegistry:
 
 
 class TestOneRoster:
+    def test_article_correspondent_ids_match_every_roster(
+        self, personas: PersonaRegistry
+    ) -> None:
+        configured = set(personas.correspondent_ids())
+        schema = json.loads((REPO / "newsroom" / "schemas" / "article.schema.json").read_text(encoding="utf-8"))
+        schema_ids = schema["properties"]["persona"]["properties"]["id"]["enum"]
+        typescript = (REPO / "src" / "news-types.ts").read_text(encoding="utf-8")
+        declaration = re.search(r"export type PersonaId\s*=\s*([^;]+);", typescript)
+        assert declaration is not None
+        members = declaration.group(1).split("|")
+        assert all(re.fullmatch(r"\s*'[a-z]+'\s*", member) for member in members)
+        type_ids = {member.strip().strip("'") for member in members}
+
+        assert len(configured) == 5
+        assert len(schema_ids) == len(set(schema_ids))
+        assert set(schema_ids) == configured
+        assert len(members) == len(type_ids)
+        assert type_ids == configured
+        assert set(_frontend_roster()) == configured
+
     def test_the_pipeline_and_the_browser_name_the_same_people(
         self, personas: PersonaRegistry
     ) -> None:

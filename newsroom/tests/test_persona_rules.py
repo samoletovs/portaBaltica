@@ -55,6 +55,14 @@ def test_should_reject_an_unknown_role() -> None:
         PersonaRegistry.from_mapping(document)
 
 
+@pytest.mark.parametrize("role", [None, False, 0, [], {}])
+def test_should_reject_non_string_roles(role: Any) -> None:
+    document = _document()
+    document["personas"][0]["role"] = role
+    with pytest.raises(InvalidPersonaConfigError, match="invalid role"):
+        PersonaRegistry.from_mapping(document)
+
+
 def test_should_reject_a_byline_suffix_that_is_not_the_disclosure_token() -> None:
     # The validator looks for this exact substring. Changing it here without
     # changing the validator would silently disable the disclosure gate.

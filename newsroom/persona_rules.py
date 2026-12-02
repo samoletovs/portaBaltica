@@ -395,7 +395,7 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
         raise InvalidPersonaConfigError(f"persona #{index} has no usable `id`")
 
     role = entry.get("role", "correspondent")
-    if role not in ("correspondent", "editor"):
+    if not isinstance(role, str) or role not in ("correspondent", "editor"):
         raise InvalidPersonaConfigError(f"persona {persona_id!r}: invalid role {role!r}")
 
     for required in ("name", "beat"):
