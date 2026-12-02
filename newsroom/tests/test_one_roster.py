@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from newsroom.persona_rules import PersonaRegistry
+from newsroom.persona_rules import PersonaRegistry, UnknownPersonaError
 
 REPO = Path(__file__).resolve().parents[2]
 CORRESPONDENTS_TS = REPO / "src" / "newsroom" / "correspondents.ts"
@@ -68,6 +68,21 @@ def personas() -> PersonaRegistry:
 
 
 class TestOneRoster:
+    def test_complete_configured_roster_includes_only_correspondents_and_editor(
+        self, personas: PersonaRegistry
+    ) -> None:
+        from newsroom.pipeline.editor import EDITOR_PERSONA_ID
+
+        correspondents = set(personas.correspondent_ids())
+        editors = {persona.id for persona in personas if persona.role == "editor"}
+        assert len(correspondents) == 5
+        assert EDITOR_PERSONA_ID == EDITOR_ID
+        assert editors == {EDITOR_ID}
+        assert set(personas.ids()) == correspondents | editors
+        assert len(personas.ids()) == 6
+        with pytest.raises(UnknownPersonaError):
+            personas.get("not-in-the-roster")
+
     def test_article_correspondent_ids_match_every_roster(
         self, personas: PersonaRegistry
     ) -> None:
