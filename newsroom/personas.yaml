@@ -209,6 +209,7 @@ personas:
         - rounding away the difference between committed, contracted and paid funds
 
   - id: saulkrasti
+    role: editor
     name: "Dace Saulkrasti"
     beat: "Editorial Review"
     country: Baltic

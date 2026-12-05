@@ -25,12 +25,13 @@ that pin reaches ``personas.yaml`` too, and neither file can drift alone.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
-from newsroom.persona_rules import PersonaRegistry
+from newsroom.persona_rules import PersonaRegistry, UnknownPersonaError
 
 REPO = Path(__file__).resolve().parents[2]
 CORRESPONDENTS_TS = REPO / "src" / "newsroom" / "correspondents.ts"
@@ -67,6 +68,41 @@ def personas() -> PersonaRegistry:
 
 
 class TestOneRoster:
+    def test_complete_configured_roster_includes_only_correspondents_and_editor(
+        self, personas: PersonaRegistry
+    ) -> None:
+        from newsroom.pipeline.editor import EDITOR_PERSONA_ID
+
+        correspondents = set(personas.correspondent_ids())
+        editors = {persona.id for persona in personas if persona.role == "editor"}
+        assert len(correspondents) == 5
+        assert EDITOR_PERSONA_ID == EDITOR_ID
+        assert editors == {EDITOR_ID}
+        assert set(personas.ids()) == correspondents | editors
+        assert len(personas.ids()) == 6
+        with pytest.raises(UnknownPersonaError):
+            personas.get("not-in-the-roster")
+
+    def test_article_correspondent_ids_match_every_roster(
+        self, personas: PersonaRegistry
+    ) -> None:
+        configured = set(personas.correspondent_ids())
+        schema = json.loads((REPO / "newsroom" / "schemas" / "article.schema.json").read_text(encoding="utf-8"))
+        schema_ids = schema["properties"]["persona"]["properties"]["id"]["enum"]
+        typescript = (REPO / "src" / "news-types.ts").read_text(encoding="utf-8")
+        declaration = re.search(r"export type PersonaId\s*=\s*([^;]+);", typescript)
+        assert declaration is not None
+        members = declaration.group(1).split("|")
+        assert all(re.fullmatch(r"\s*'[a-z]+'\s*", member) for member in members)
+        type_ids = {member.strip().strip("'") for member in members}
+
+        assert len(configured) == 5
+        assert len(schema_ids) == len(set(schema_ids))
+        assert set(schema_ids) == configured
+        assert len(members) == len(type_ids)
+        assert type_ids == configured
+        assert set(_frontend_roster()) == configured
+
     def test_the_pipeline_and_the_browser_name_the_same_people(
         self, personas: PersonaRegistry
     ) -> None:
@@ -92,11 +128,12 @@ class TestOneRoster:
         frontend = _frontend_roster()
         missing = [
             persona_id
-            for persona_id in personas.ids()
-            if persona_id != EDITOR_ID and persona_id not in frontend
+            for persona_id in personas.correspondent_ids()
+            if persona_id not in frontend
         ]
 
         assert not missing, f"no correspondent entry in correspondents.ts for {missing}"
+        assert set(frontend) == set(personas.correspondent_ids())
 
     def test_the_editor_has_one_name(self, personas: PersonaRegistry) -> None:
         """personas.yaml, desk.py and editorial.ts, checked together."""

@@ -17,6 +17,15 @@ from typing import Any
 
 from .conftest import assert_rejected_by
 
+
+def test_should_reject_editor_as_article_correspondent(
+    tier_a_article: dict[str, Any], signal: dict[str, Any], personas, validate
+) -> None:
+    tier_a_article["persona"] = personas.get("saulkrasti").as_article_persona()
+    verdict = validate(tier_a_article, signal=signal)
+    assert_rejected_by(verdict, "byline_discloses_ai")
+
+
 # ── figures_traceable ───────────────────────────────────────────────────
 
 
