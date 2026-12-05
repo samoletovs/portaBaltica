@@ -17,7 +17,8 @@ export type ArticleStatus =
   | 'corrected'
   | 'retracted';
 
-export type PersonaId = 'nida' | 'akmensrags' | 'kolka' | 'ristna' | 'irbene' | 'saulkrasti';
+export type CorrespondentId = 'nida' | 'akmensrags' | 'kolka' | 'ristna' | 'irbene';
+export type PersonaId = CorrespondentId | 'saulkrasti';
 
 export type Country = 'LV' | 'EE' | 'LT' | 'Baltic' | 'EU';
 

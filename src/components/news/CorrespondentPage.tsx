@@ -110,7 +110,7 @@ export default function CorrespondentPage() {
         </p>
         <p className="pretty-text news-warning mt-3 text-callout">
           Every story filed here is reviewed by{' '}
-          <Link to="/newsroom/saulkrasti" className="underline underline-offset-2">
+          <Link to="/newsroom#editor-heading" className="underline underline-offset-2">
             {AI_EDITOR.name}
           </Link>
           , the AI editor, who sends work back with notes or holds it.{' '}

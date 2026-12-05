@@ -8,14 +8,14 @@
 // every byline discloses, every correspondent has a public bio page, and no
 // avatar is ever a photorealistic human face.
 
-import type { PersonaId } from '../news-types';
+import type { CorrespondentId } from '../news-types';
 import type { DashboardSection } from '../types';
 import { ACCOUNTABLE_PUBLISHER, AI_EDITOR, BYLINE_SUFFIX, EDITOR_SUFFIX } from './editorial';
 
 export { ACCOUNTABLE_PUBLISHER, AI_EDITOR, BYLINE_SUFFIX, EDITOR_SUFFIX };
 
 export interface Correspondent {
-  id: PersonaId;
+  id: CorrespondentId;
   name: string;
   beat: string;
   /** ISO country code this correspondent primarily covers. */
@@ -207,17 +207,17 @@ export const CORRESPONDENTS: Correspondent[] = [
   },
 ];
 
-const BY_ID = new Map<PersonaId, Correspondent>(CORRESPONDENTS.map((c) => [c.id, c]));
+const BY_ID = new Map<string, Correspondent>(CORRESPONDENTS.map((c) => [c.id, c]));
 
 export function getCorrespondent(id: string | undefined): Correspondent | undefined {
-  return id ? BY_ID.get(id as PersonaId) : undefined;
+  return id ? BY_ID.get(id) : undefined;
 }
 
 /**
  * Deterministic section → correspondent routing, mirroring `routing:` in
  * personas.yaml. Bylines stay stable per beat rather than drifting per story.
  */
-export const SECTION_ROUTING: Record<DashboardSection, PersonaId> = {
+export const SECTION_ROUTING: Record<DashboardSection, CorrespondentId> = {
   economy: 'nida',
   labour: 'nida',
   business: 'irbene',
@@ -306,4 +306,3 @@ export const NEWSROOM: NewsroomMember[] = [
     hue: 210,
   },
 ];
-

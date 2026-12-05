@@ -25,6 +25,7 @@ from newsroom.pipeline.editor import (
 from newsroom.pipeline.publish import is_servable
 from newsroom.pipeline.syndicate import syndicate
 from newsroom.pipeline.write import StubWriter
+from newsroom.persona_rules import PersonaRegistry, UnknownPersonaError
 from newsroom.tests.pipeline.test_syndicate import SNIPPET, feed_item
 
 
@@ -32,6 +33,17 @@ def tier_c_card():
     cards = syndicate([feed_item()], raw_descriptions={"lsm-1": SNIPPET})
     assert len(cards) == 1
     return cards[0]
+
+
+@pytest.mark.parametrize("entrypoint", ["_editor_byline", "_system_prompt"])
+def test_editor_entrypoints_reject_a_correspondent(entrypoint, monkeypatch):
+    from newsroom.pipeline import editor
+
+    registry = PersonaRegistry.load()
+    monkeypatch.setattr(editor, "personas", lambda: registry)
+    monkeypatch.setattr(editor, "EDITOR_PERSONA_ID", "nida")
+    with pytest.raises(UnknownPersonaError, match="not an editor"):
+        getattr(editor, entrypoint)()
 
 
 @dataclass
@@ -102,7 +114,7 @@ def test_editor_should_approve_a_valid_routine_link_card_without_rewriting():
     assert card.provenance["approved_at"] == outcome.decided_at
     assert card.body == []
     assert card.syndicated == original_syndicated
-    assert card.provenance["approved_by"].startswith("Dace Saulkrasti")
+    assert card.provenance["approved_by"] == "Dace Saulkrasti · AI editor, Editorial Review"
     assert card.provenance["editor"]["decision"] == "approve"
 
 
