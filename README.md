@@ -5,6 +5,24 @@ original analysis of public economic, trade, labour, energy, property,
 environmental, business and maritime data, and the dashboard those articles are
 written from stays available as the evidence behind them.
 
+## Solution flow
+
+For an original article, the newsroom works from public data and publishes
+a finished article with its evidence. Opening an article does not run the model.
+
+```mermaid
+flowchart TD
+    Timer["Newsroom timer"] --> Data["Collect public data and identify a finding"]
+    Data --> Draft["Correspondent drafts source-backed analysis"]
+    Draft --> Gate{"Pass editorial and evidence checks?"}
+    Gate -->|No| Stop["Keep the draft out of the published feed"]
+    Gate -->|Yes| Publish["Write the article and update the static index"]
+    Publish --> Reader["Reader opens the story and its provenance"]
+```
+
+Follow the [newsroom run](newsroom/pipeline/run.py), [publication code](newsroom/pipeline/publish.py)
+and [newsroom guide](newsroom/README.md) for the other article types.
+
 ## Routes
 
 | Route | What |
