@@ -31,6 +31,9 @@ DEFAULT_PERSONAS_PATH: Final[Path] = Path(__file__).resolve().parent / "personas
 #: ``byline_discloses_ai`` check looks for exactly this substring.
 AI_DISCLOSURE: Final[str] = "AI correspondent"
 
+EDITOR_PERSONA_ID: Final[str] = "saulkrasti"
+EDITOR_PERSONA_NAME: Final[str] = "Dace Saulkrasti"
+
 #: Separator between the correspondent's name and its disclosure.
 BYLINE_SEPARATOR: Final[str] = " · "
 
@@ -62,7 +65,7 @@ class ForbiddenClaim:
 
 @dataclass(frozen=True, slots=True)
 class Persona:
-    """One AI correspondent."""
+    """One AI newsroom persona."""
 
     id: str
     name: str
@@ -76,14 +79,24 @@ class Persona:
     trained_on: str | None = None
     country: str | None = None
     voice: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: Keyword-only and last, so the pre-existing positional order is unchanged.
+    role: str = field(default="correspondent", kw_only=True)
+
+    def __post_init__(self) -> None:
+        _validate_role(self.id, self.role)
+        if self.role == "editor":
+            _require_editor_expertise(self.id, self.expertise)
 
     @property
     def byline(self) -> str:
         """``Nida · AI correspondent, Economy & Labour``."""
-        return f"{self.name}{BYLINE_SEPARATOR}{AI_DISCLOSURE}, {self.beat}"
+        disclosure = AI_DISCLOSURE if self.role == "correspondent" else "AI editor"
+        return f"{self.name}{BYLINE_SEPARATOR}{disclosure}, {self.beat}"
 
     def as_article_persona(self) -> dict[str, str]:
         """The persona block as it appears in an article document."""
+        if self.role != "correspondent":
+            raise UnknownPersonaError(f"persona {self.id!r} is not a correspondent")
         return {"id": self.id, "name": self.name, "beat": self.beat, "byline": self.byline}
 
 
@@ -236,6 +249,20 @@ class PersonaRegistry:
                 raise InvalidPersonaConfigError(f"duplicate persona id {persona.id!r}")
             personas[persona.id] = persona
 
+        if sum(persona.role == "editor" for persona in personas.values()) > 1:
+            raise InvalidPersonaConfigError("personas config has more than one editor")
+        editor = personas.get(EDITOR_PERSONA_ID)
+        if (
+            editor is None
+            or editor.role != "editor"
+            or editor.name != EDITOR_PERSONA_NAME
+            or not _has_usable_expertise(editor.expertise)
+        ):
+            raise InvalidPersonaConfigError(
+                f"personas config requires editor {EDITOR_PERSONA_ID!r} named "
+                f"{EDITOR_PERSONA_NAME!r} with usable `expertise`"
+            )
+
         raw_routing = document.get("routing")
         if not isinstance(raw_routing, Mapping) or not raw_routing:
             raise InvalidPersonaConfigError("personas config needs a non-empty `routing` map")
@@ -247,6 +274,10 @@ class PersonaRegistry:
             if persona_id not in personas:
                 raise InvalidPersonaConfigError(
                     f"routing sends section {section!r} to unknown persona {persona_id!r}"
+                )
+            if personas[persona_id].role != "correspondent":
+                raise InvalidPersonaConfigError(
+                    f"routing sends section {section!r} to {persona_id!r}, which is not a correspondent"
                 )
             routing[section] = persona_id
 
@@ -273,19 +304,37 @@ class PersonaRegistry:
         return len(self._personas)
 
     def __iter__(self) -> Iterator[Persona]:
+        """Iterate all personas, including editors."""
         return iter(self._personas.values())
 
     def __contains__(self, persona_id: object) -> bool:
         return persona_id in self._personas
 
     def ids(self) -> tuple[str, ...]:
+        """Return all persona IDs, including editors."""
         return tuple(self._personas)
+
+    @property
+    def correspondents(self) -> tuple[Persona, ...]:
+        return tuple(persona for persona in self if persona.role == "correspondent")
 
     def get(self, persona_id: str) -> Persona:
         try:
             return self._personas[persona_id]
         except KeyError:
             raise UnknownPersonaError(f"no persona {persona_id!r}") from None
+
+    def get_correspondent(self, persona_id: str) -> Persona:
+        persona = self.get(persona_id)
+        if persona.role != "correspondent":
+            raise UnknownPersonaError(f"persona {persona_id!r} is not a correspondent")
+        return persona
+
+    def get_editor(self, persona_id: str) -> Persona:
+        persona = self.get(persona_id)
+        if persona.role != "editor":
+            raise UnknownPersonaError(f"persona {persona_id!r} is not an editor")
+        return persona
 
     @property
     def routing(self) -> Mapping[str, str]:
@@ -325,7 +374,7 @@ class PersonaRegistry:
 
     def byline_for(self, persona_id: str) -> str:
         """Build the byline. Never accept one supplied by a model."""
-        return self.get(persona_id).byline
+        return self.get_correspondent(persona_id).byline
 
     def byline_for_section(self, section: str) -> str:
         return self.persona_for_section(section).byline
@@ -362,7 +411,7 @@ class PersonaRegistry:
         article attributed to a correspondent we do not have is not a style
         problem — it is a fabricated byline.
         """
-        persona = self.get(persona_id)
+        persona = self.get_correspondent(persona_id)
         problems: list[str] = []
 
         expected_byline = persona.byline
@@ -378,6 +427,26 @@ class PersonaRegistry:
         return tuple(problems)
 
 
+def _validate_role(persona_id: str, role: Any) -> None:
+    if not isinstance(role, str) or role not in ("correspondent", "editor"):
+        raise InvalidPersonaConfigError(f"persona {persona_id!r}: invalid `role` {role!r}")
+
+
+def _has_usable_expertise(expertise: Any) -> bool:
+    return (
+        isinstance(expertise, (list, tuple))
+        and bool(expertise)
+        and all(isinstance(item, str) and item.strip() for item in expertise)
+    )
+
+
+def _require_editor_expertise(persona_id: str, expertise: Any) -> None:
+    if not _has_usable_expertise(expertise):
+        raise InvalidPersonaConfigError(
+            f"persona {persona_id!r}: editor `expertise` must be a non-empty list of strings"
+        )
+
+
 def _build_persona(entry: Any, *, index: int) -> Persona:
     if not isinstance(entry, Mapping):
         raise InvalidPersonaConfigError(f"persona #{index} is not a mapping")
@@ -385,6 +454,13 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
     persona_id = entry.get("id")
     if not isinstance(persona_id, str) or not persona_id.strip():
         raise InvalidPersonaConfigError(f"persona #{index} has no usable `id`")
+
+    role = entry.get("role", "correspondent")
+    _validate_role(persona_id, role)
+
+    expertise = entry.get("expertise")
+    if role == "editor":
+        _require_editor_expertise(persona_id, expertise)
 
     for required in ("name", "beat"):
         value = entry.get(required)
@@ -405,10 +481,11 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
         beat=str(entry["beat"]),
         sections=tuple(str(section) for section in raw_sections),
         landmark=str(entry["landmark"]) if entry.get("landmark") is not None else None,
-        expertise=tuple(str(item) for item in (entry.get("expertise") or [])),
+        expertise=tuple(str(item) for item in (expertise or [])),
         trained_on=str(entry["trained_on"]) if entry.get("trained_on") is not None else None,
         country=str(entry["country"]) if entry.get("country") is not None else None,
         voice=MappingProxyType(dict(voice)),
+        role=role,
     )
 
 
@@ -416,6 +493,8 @@ __all__ = [
     "AI_DISCLOSURE",
     "BYLINE_SEPARATOR",
     "DEFAULT_PERSONAS_PATH",
+    "EDITOR_PERSONA_ID",
+    "EDITOR_PERSONA_NAME",
     "ForbiddenClaim",
     "InvalidPersonaConfigError",
     "LIVED_EXPERIENCE_CLAIMS",

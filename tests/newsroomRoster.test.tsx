@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, expectTypeOf, vi, afterEach } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import {
   ACCOUNTABLE_PUBLISHER,
@@ -14,6 +14,7 @@ import { ArticleView } from '../src/components/news/ArticleView';
 import { NewsroomIndex } from '../src/components/news/NewsroomIndex';
 import { SiteLayout } from '../src/components/SiteLayout';
 import { tierAArticle } from './fixtures/articles';
+import type { CorrespondentId, PersonaId } from '../src/news-types';
 
 vi.mock('../src/components/news/ChartEmbed', () => ({
   ChartEmbed: ({ indicatorId, country }: { indicatorId: string; country?: string }) => (
@@ -32,6 +33,11 @@ function renderArticle(article: Parameters<typeof ArticleView>[0]['article']) {
 }
 
 describe('house naming', () => {
+  it('distinguishes correspondent IDs from the historical persona contract', () => {
+    expectTypeOf<CorrespondentId>().toEqualTypeOf<'nida' | 'akmensrags' | 'kolka' | 'ristna' | 'irbene'>();
+    expectTypeOf<PersonaId>().toEqualTypeOf<CorrespondentId | 'saulkrasti'>();
+  });
+
   it('gives every correspondent a lighthouse surname', () => {
     const surnames = CORRESPONDENTS.map((c) => c.name.split(' ').slice(1).join(' '));
 
@@ -115,6 +121,19 @@ describe('the editor is visible to readers', () => {
     expect(screen.getByRole('heading', { name: 'Editor' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Accountable publisher' })).toBeTruthy();
     expect(screen.getByText(AI_EDITOR.name)).toBeTruthy();
+
+    const correspondentSection = screen.getByRole('heading', { name: 'Correspondents' }).closest('section');
+    expect(correspondentSection).not.toBeNull();
+    const links = within(correspondentSection!).getAllByRole('link');
+    expect(links.map((link) => [link.getAttribute('href'), link.textContent?.split('AI correspondent')[0]])).toEqual([
+      ['/newsroom/nida', 'Ilze Nida'],
+      ['/newsroom/akmensrags', 'Marek Akmeņrags'],
+      ['/newsroom/kolka', 'Gintaras Kolka'],
+      ['/newsroom/ristna', 'Kadri Ristna'],
+      ['/newsroom/irbene', 'Rasa Irbene'],
+    ]);
+    expect(within(correspondentSection!).queryByText(AI_EDITOR.name)).toBeNull();
+    expect(within(correspondentSection!).queryByText(ACCOUNTABLE_PUBLISHER)).toBeNull();
   });
 
   it('says plainly that the publisher is the human one', () => {

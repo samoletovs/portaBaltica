@@ -107,9 +107,9 @@ class TestTheQuietChecksGuardOurCodeNotTheModel:
 
         registry = PersonaRegistry.load()
 
-        assert registry.ids(), "an empty registry would satisfy the loop vacuously"
-        for persona_id in registry.ids():
-            assert "AI correspondent" in registry.get(persona_id).byline
+        assert registry.correspondents, "an empty roster would satisfy the loop vacuously"
+        for persona in registry.correspondents:
+            assert "AI correspondent" in persona.byline
 
     def test_the_card_copies_attribution_from_the_registry(self) -> None:
         """`attribution_present` guards `build_card`, not a model."""

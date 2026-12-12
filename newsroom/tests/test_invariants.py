@@ -193,7 +193,7 @@ def test_routing_covers_no_section_the_schema_does_not_define(
 def test_every_correspondent_renders_a_byline_that_discloses_ai(
     personas: PersonaRegistry,
 ) -> None:
-    roster = list(personas)
+    roster = personas.correspondents
     assert roster, (
         "no correspondents found, so this test asserted nothing. This is the "
         "EU AI Act disclosure check; an empty roster must fail it, not pass it."

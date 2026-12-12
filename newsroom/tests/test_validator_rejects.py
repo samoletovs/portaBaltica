@@ -453,6 +453,21 @@ def test_should_reject_a_byline_naming_a_correspondent_that_does_not_exist(
     assert_rejected_by(verdict, "byline_discloses_ai")
 
 
+def test_should_reject_the_editor_as_a_correspondent(
+    tier_a_article: dict[str, Any], signal: dict[str, Any], validate
+) -> None:
+    tier_a_article["persona"] = {
+        "id": "saulkrasti",
+        "name": "Dace Saulkrasti",
+        "beat": "Editorial Review",
+        "byline": "Dace Saulkrasti · AI correspondent, Editorial Review",
+    }
+
+    verdict = validate(tier_a_article, signal=signal)
+
+    assert_rejected_by(verdict, "byline_discloses_ai")
+
+
 def test_should_reject_a_human_sounding_byline_even_when_it_discloses_ai(
     tier_a_article: dict[str, Any], signal: dict[str, Any], validate
 ) -> None:
