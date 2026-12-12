@@ -180,6 +180,43 @@ def test_should_reject_invalid_roles_on_direct_persona_construction(role: Any) -
         Persona(id="x", name="Example", beat="Example", sections=("economy",), role=role)
 
 
+def test_positional_persona_construction_keeps_its_pre_role_field_order() -> None:
+    voice = {"summary": "Patient."}
+    persona = Persona(
+        "nida",
+        "Ilze Nida",
+        "Economy & Labour",
+        ("economy",),
+        "Nida lighthouse",
+        ("wage statistics",),
+        "Latvian labour data",
+        "Latvia",
+        voice,
+    )
+
+    assert persona.landmark == "Nida lighthouse"
+    assert persona.expertise == ("wage statistics",)
+    assert persona.trained_on == "Latvian labour data"
+    assert persona.country == "Latvia"
+    assert persona.voice == voice
+    assert persona.role == "correspondent"
+
+
+@pytest.mark.parametrize("expertise", [(), ("",), ("   ",)])
+def test_should_reject_directly_constructed_editor_without_usable_expertise(
+    expertise: tuple[str, ...],
+) -> None:
+    with pytest.raises(InvalidPersonaConfigError, match="expertise"):
+        Persona(
+            id="saulkrasti",
+            name="Dace Saulkrasti",
+            beat="Editorial Review",
+            sections=("government",),
+            expertise=expertise,
+            role="editor",
+        )
+
+
 @pytest.mark.parametrize("expertise", [None, [], "not a list", [""], [42]])
 def test_should_reject_editor_without_usable_expertise(expertise: Any) -> None:
     document = _document()

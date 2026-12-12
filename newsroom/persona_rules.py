@@ -71,7 +71,6 @@ class Persona:
     name: str
     beat: str
     sections: tuple[str, ...]
-    role: str = "correspondent"
     landmark: str | None = None
     #: What this correspondent is oriented to look for. Competence, never
     #: biography: it has not held a job or been anywhere, and describing it as
@@ -80,9 +79,13 @@ class Persona:
     trained_on: str | None = None
     country: str | None = None
     voice: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    #: Keyword-only and last, so the pre-existing positional order is unchanged.
+    role: str = field(default="correspondent", kw_only=True)
 
     def __post_init__(self) -> None:
         _validate_role(self.id, self.role)
+        if self.role == "editor":
+            _require_editor_expertise(self.id, self.expertise)
 
     @property
     def byline(self) -> str:
@@ -249,9 +252,15 @@ class PersonaRegistry:
         if sum(persona.role == "editor" for persona in personas.values()) > 1:
             raise InvalidPersonaConfigError("personas config has more than one editor")
         editor = personas.get(EDITOR_PERSONA_ID)
-        if editor is None or editor.role != "editor" or editor.name != EDITOR_PERSONA_NAME:
+        if (
+            editor is None
+            or editor.role != "editor"
+            or editor.name != EDITOR_PERSONA_NAME
+            or not _has_usable_expertise(editor.expertise)
+        ):
             raise InvalidPersonaConfigError(
-                f"personas config requires editor {EDITOR_PERSONA_ID!r} named {EDITOR_PERSONA_NAME!r}"
+                f"personas config requires editor {EDITOR_PERSONA_ID!r} named "
+                f"{EDITOR_PERSONA_NAME!r} with usable `expertise`"
             )
 
         raw_routing = document.get("routing")
@@ -423,6 +432,21 @@ def _validate_role(persona_id: str, role: Any) -> None:
         raise InvalidPersonaConfigError(f"persona {persona_id!r}: invalid `role` {role!r}")
 
 
+def _has_usable_expertise(expertise: Any) -> bool:
+    return (
+        isinstance(expertise, (list, tuple))
+        and bool(expertise)
+        and all(isinstance(item, str) and item.strip() for item in expertise)
+    )
+
+
+def _require_editor_expertise(persona_id: str, expertise: Any) -> None:
+    if not _has_usable_expertise(expertise):
+        raise InvalidPersonaConfigError(
+            f"persona {persona_id!r}: editor `expertise` must be a non-empty list of strings"
+        )
+
+
 def _build_persona(entry: Any, *, index: int) -> Persona:
     if not isinstance(entry, Mapping):
         raise InvalidPersonaConfigError(f"persona #{index} is not a mapping")
@@ -435,14 +459,8 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
     _validate_role(persona_id, role)
 
     expertise = entry.get("expertise")
-    if role == "editor" and (
-        not isinstance(expertise, list)
-        or not expertise
-        or any(not isinstance(item, str) or not item.strip() for item in expertise)
-    ):
-        raise InvalidPersonaConfigError(
-            f"persona {persona_id!r}: editor `expertise` must be a non-empty list of strings"
-        )
+    if role == "editor":
+        _require_editor_expertise(persona_id, expertise)
 
     for required in ("name", "beat"):
         value = entry.get(required)
@@ -462,12 +480,12 @@ def _build_persona(entry: Any, *, index: int) -> Persona:
         name=str(entry["name"]),
         beat=str(entry["beat"]),
         sections=tuple(str(section) for section in raw_sections),
-        role=role,
         landmark=str(entry["landmark"]) if entry.get("landmark") is not None else None,
         expertise=tuple(str(item) for item in (expertise or [])),
         trained_on=str(entry["trained_on"]) if entry.get("trained_on") is not None else None,
         country=str(entry["country"]) if entry.get("country") is not None else None,
         voice=MappingProxyType(dict(voice)),
+        role=role,
     )
 
 
