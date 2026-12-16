@@ -122,6 +122,7 @@ from typing import Any, Mapping
 from newsroom.pipeline import config
 from newsroom.pipeline.models import isoformat, utcnow
 from newsroom.pipeline.publish import ArticleStore
+from newsroom.pipeline.publication_health import update_health
 from newsroom.pipeline.write.accounting import summarize_attempts
 from newsroom.validator import states_a_panel_cause
 
@@ -465,6 +466,12 @@ def build_run_report(
             "last_original_at": last_original_at,
             "runs_without_originals": runs_without_originals,
         },
+        "publication_health": update_health(
+            previous, finished_at=finished, trigger=trigger,
+            signals=count("signals"),
+            published=sum(1 for g in generated if getattr(g, "article", None) in published),
+            errors=list(getattr(report, "errors", ()) or ()),
+        ),
         # Which beats made the page. A front page is a shape, not just a count:
         # three trade stories and no maritime is not one an editor would lay
         # out, and until the balance-of-payments family map landed that is
