@@ -468,7 +468,7 @@ def build_run_report(
         },
         "publication_health": update_health(
             previous, finished_at=finished, trigger=trigger,
-            signals=count("signals"),
+            signals=len(getattr(getattr(report, "ranking", None), "selected", ()) or ()),
             published=sum(1 for g in generated if getattr(g, "article", None) in published),
             errors=list(getattr(report, "errors", ()) or ()),
         ),

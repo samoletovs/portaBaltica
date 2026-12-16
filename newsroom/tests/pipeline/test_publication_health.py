@@ -1,6 +1,12 @@
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+import yaml
+
+from newsroom.pipeline import publication_health
 from newsroom.pipeline.publication_health import assess_health
 from newsroom.pipeline.run import RunReport
 from newsroom.pipeline.runreport import build_run_report
@@ -11,7 +17,7 @@ def report(day, *, previous=None, signals=0, published=False, errors=(), trigger
     generated = [SimpleNamespace(article=article, publishable=True)] if published else []
     run = RunReport(
         series=[object()], signals=[object()] * signals, generated=generated,
-        errors=list(errors),
+        errors=list(errors), ranking=SimpleNamespace(selected=[object()] * signals),
     )
     return build_run_report(
         run, trigger=trigger, previous=previous,
@@ -59,6 +65,14 @@ def test_publication_or_quiet_day_breaks_the_streak():
     assert verdict(today, 12)["alert"] is False
 
 
+def test_already_published_findings_are_not_new_opportunities():
+    first = report(10)
+    run = RunReport(series=[object()], signals=[object()], ranking=SimpleNamespace(selected=[]))
+    second = build_run_report(run, trigger="timer", previous=first, finished_at="2026-12-11T12:00:00Z")
+    today = report(12, previous=second)
+    assert verdict(today, 12)["alert"] is False
+
+
 def test_missing_day_does_not_count_as_an_unexpected_zero():
     first = report(9, signals=1)
     second = report(11, previous=first, signals=1)
@@ -78,3 +92,48 @@ def test_unavailable_health_is_not_a_quiet_day():
     result = verdict({}, 12)
     assert result["alert"] is True
     assert "unavailable" in result["headline"].lower()
+
+
+@pytest.mark.asyncio
+async def test_uncaught_run_failure_is_reported(monkeypatch):
+    from newsroom import function_app
+
+    written = []
+
+    async def fail():
+        raise RuntimeError("detector failed")
+
+    async def write(run, *, trigger):
+        written.append(build_run_report(run, trigger=trigger, finished_at="2026-12-12T12:00:00Z"))
+
+    monkeypatch.setattr(function_app, "run_once", fail)
+    monkeypatch.setattr(function_app, "write_run_report", write)
+    await function_app._run_and_report("timer")
+    assert len(written) == 1
+    result = verdict(written[0], 12)
+    assert result["alert"] is True
+    assert "run" in result["headline"]
+
+
+def test_monitor_cli_reports_fetch_failure(monkeypatch, capsys):
+    def fail(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(publication_health.urllib.request, "urlopen", fail)
+    monkeypatch.setattr("sys.argv", ["publication_health"])
+    publication_health.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["alert"] is True
+    assert "could not be read" in result["headline"]
+
+
+def test_monitor_uses_independent_schedule_and_shared_notifier():
+    root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((root / ".github/workflows/publication-alert.yml").read_text())
+    assert workflow[True]["schedule"]
+    notify = workflow["jobs"]["notify"]
+    assert notify["if"] == "always()"
+    assert notify["uses"] == "./.github/workflows/alert-notify.yml"
+    assert "needs.check.result != 'success'" in notify["with"]["alert"]
+    assert "needs.check.outputs.alert != 'false'" in notify["with"]["alert"]
+    assert notify["with"]["label"] == "publication-alert"

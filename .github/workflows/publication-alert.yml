@@ -1,0 +1,65 @@
+name: Newsroom publication alert
+
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/publication-alert.yml'
+      - 'newsroom/pipeline/publication_health.py'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: publication-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      alert: ${{ steps.judge.outputs.alert }}
+      headline: ${{ steps.judge.outputs.headline }}
+      message: ${{ steps.judge.outputs.message }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Judge publication health
+        id: judge
+        env:
+          ZERO_DAY_THRESHOLD: '2'
+        run: |
+          set -euo pipefail
+          python -m newsroom.pipeline.publication_health --zero-day-threshold "$ZERO_DAY_THRESHOLD" > verdict.json
+          python - <<'PY'
+          import json, os
+          with open("verdict.json", encoding="utf-8") as f:
+              verdict = json.load(f)
+          if type(verdict.get("alert")) is not bool or not isinstance(verdict.get("headline"), str):
+              raise ValueError("invalid publication health verdict")
+          headline = verdict["headline"]
+          if not headline or "\n" in headline or "\r" in headline:
+              raise ValueError("invalid publication health headline")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"alert={str(verdict['alert']).lower()}", file=output)
+              print(f"headline={headline}", file=output)
+              print(f"message=portaBaltica newsroom: {headline}.", file=output)
+          PY
+
+  notify:
+    needs: check
+    if: always()
+    uses: ./.github/workflows/alert-notify.yml
+    with:
+      alert: ${{ (needs.check.result != 'success' || needs.check.outputs.alert != 'false') && 'true' || 'false' }}
+      headline: ${{ needs.check.outputs.headline || 'Publication health monitor failed' }}
+      message: ${{ needs.check.outputs.message || 'The publication health monitor did not produce a verdict.' }}
+      label: publication-alert
+      subject: Newsroom publication health
+    secrets: inherit

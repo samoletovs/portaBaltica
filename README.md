@@ -18,9 +18,13 @@ flowchart TD
     Gate -->|No| Stop["Keep the draft out of the published feed"]
     Gate -->|Yes| Publish["Write the article and update the static index"]
     Publish --> Reader["Reader opens the story and its provenance"]
+    Timer --> Report["Record daily publication health"]
+    Report --> Monitor["Scheduled publication-health monitor"]
+    Monitor -->|Failure, overdue timer or repeated unexpected zero days| Alert["Notify operators"]
 ```
 
-Follow the [newsroom run](newsroom/pipeline/run.py), [publication code](newsroom/pipeline/publish.py)
+Follow the [newsroom run](newsroom/pipeline/run.py), [publication code](newsroom/pipeline/publish.py),
+[publication monitor](.github/workflows/publication-alert.yml)
 and [newsroom guide](newsroom/README.md) for the other article types.
 
 ## Routes

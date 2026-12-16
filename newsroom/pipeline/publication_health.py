@@ -82,7 +82,7 @@ def assess_health(document: Any, *, now: datetime, zero_day_threshold: int = DEF
             break
         streak += 1
     if streak == zero_day_threshold:
-        return result(f"Zero original publications on {streak} consecutive days with material signals")
+        return result(f"Zero original publications on {streak} consecutive days with selected signals")
     return result("Newsroom publication health is normal", False)
 
 
