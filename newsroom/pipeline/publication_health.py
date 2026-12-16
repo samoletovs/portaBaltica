@@ -50,26 +50,28 @@ def assess_health(document: Any, *, now: datetime, zero_day_threshold: int = DEF
     health = document.get("publication_health") if isinstance(document, dict) else None
     if not isinstance(health, dict) or not isinstance(health.get("days"), dict):
         return result("Publication health is unavailable")
-    try:
-        timer = datetime.fromisoformat(health["last_timer_at"].replace("Z", "+00:00"))
-        age = now - timer
-        if timer.tzinfo is None or age < timedelta(0):
-            raise ValueError("invalid timer timestamp")
-    except (KeyError, TypeError, ValueError):
-        return result("Newsroom timer timestamp is unavailable")
-    if age > timedelta(hours=26):
-        return result("Newsroom timer is overdue")
-
     days = health["days"]
     for offset in range(2):
         date = (now.date() - timedelta(days=offset)).isoformat()
         day = days.get(date)
         if day is None:
             continue
-        if not isinstance(day, dict) or not isinstance(day.get("failures"), list):
+        if (not isinstance(day, dict) or not isinstance(day.get("failures"), list)
+                or any(not isinstance(stage, str) or not re.fullmatch(r"[a-z_]{1,40}", stage)
+                       for stage in day["failures"])):
             return result("Publication health is unavailable")
         if day["failures"]:
             return result(f"Newsroom run failed: {', '.join(day['failures'])}")
+
+    try:
+        timer = datetime.fromisoformat(health["last_timer_at"].replace("Z", "+00:00"))
+        age = now - timer
+        if timer.tzinfo is None or age < timedelta(0):
+            raise ValueError("invalid timer timestamp")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return result("Newsroom timer timestamp is unavailable")
+    if age > timedelta(hours=26):
+        return result("Newsroom timer is overdue")
 
     streak = 0
     for offset in range(1, zero_day_threshold + 1):

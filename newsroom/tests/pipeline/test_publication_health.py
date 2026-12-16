@@ -115,6 +115,25 @@ async def test_uncaught_run_failure_is_reported(monkeypatch):
     assert "run" in result["headline"]
 
 
+@pytest.mark.asyncio
+async def test_partial_collection_failure_is_reported(monkeypatch):
+    from newsroom.pipeline.collect import opendata
+
+    async def failed(*args, **kwargs):
+        raise RuntimeError("unavailable")
+
+    async def healthy(*args, **kwargs):
+        return [object()]
+
+    monkeypatch.setattr(opendata, "collect_elering", failed)
+    monkeypatch.setattr(opendata, "collect_eurostat", healthy)
+    errors = []
+    assert len(await opendata.collect_open_data(None, errors=errors)) == 1
+    result = verdict(report(12, errors=errors), 12)
+    assert result["alert"] is True
+    assert "collect_elering" in result["headline"]
+
+
 def test_monitor_cli_reports_fetch_failure(monkeypatch, capsys):
     def fail(*args, **kwargs):
         raise OSError("offline")
