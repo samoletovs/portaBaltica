@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,3 +157,68 @@ def test_monitor_uses_independent_schedule_and_shared_notifier():
     assert "needs.check.result != 'success'" in notify["with"]["alert"]
     assert "needs.check.outputs.alert != 'false'" in notify["with"]["alert"]
     assert notify["with"]["label"] == "publication-alert"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_local_reports_preserve_both_outcomes(tmp_path):
+    from newsroom.pipeline.publish import ArticleStore
+    from newsroom.pipeline.runreport import write_run_report
+
+    store = ArticleStore(local_dir=tmp_path, account_url="")
+    await asyncio.gather(*[
+        write_run_report(
+            RunReport(errors=[f"{stage}: failed"]), trigger="timer", store=store,
+            finished_at="2026-12-12T12:00:00Z",
+        )
+        for stage in ("collect_elering", "generate")
+    ])
+    latest = await store.read_json("runs/latest.json")
+    day = latest["publication_health"]["days"]["2026-12-12"]
+    assert day["runs"] == 2
+    assert day["failures"] == ["collect_elering", "generate"]
+
+
+@pytest.mark.asyncio
+async def test_blob_conflict_reloads_and_merges_before_retry(tmp_path):
+    from azure.core import MatchConditions
+    from azure.core.exceptions import ResourceModifiedError
+    from newsroom.pipeline.publish import ArticleStore
+    from newsroom.pipeline.runreport import write_run_report
+
+    first = report(12)
+    competing = report(12, previous=first, errors=["collect_elering: failed"])
+
+    class Blob:
+        def __init__(self):
+            self.value = first
+            self.version = 1
+            self.conflicts = 0
+
+        def download_blob(self, name):
+            assert name == "runs/latest.json"
+            body = json.dumps(self.value).encode()
+            return SimpleNamespace(properties=SimpleNamespace(etag=str(self.version)), readall=lambda: body)
+
+        def upload_blob(self, *, name, data, **kwargs):
+            if name != "runs/latest.json":
+                return
+            assert kwargs["match_condition"] == MatchConditions.IfNotModified
+            if not self.conflicts:
+                self.conflicts += 1
+                self.value = competing
+                self.version += 1
+                raise ResourceModifiedError("conflict")
+            assert kwargs["etag"] == str(self.version)
+            self.value = json.loads(data)
+
+    store = ArticleStore(local_dir=tmp_path, account_url="https://storage.invalid")
+    blob = Blob()
+    store._blob = blob
+    result = await write_run_report(
+        RunReport(errors=["generate: failed"]), trigger="timer", store=store,
+        finished_at="2026-12-12T12:00:00Z",
+    )
+    day = result["publication_health"]["days"]["2026-12-12"]
+    assert blob.conflicts == 1
+    assert day["runs"] == 3
+    assert day["failures"] == ["collect_elering", "generate"]

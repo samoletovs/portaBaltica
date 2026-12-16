@@ -535,15 +535,13 @@ async def write_run_report(
 ) -> dict[str, Any]:
     """Write the report to ``runs/latest.json`` and to the dated history."""
     target = store or ArticleStore()
-    try:
-        previous = await target.read_json(LATEST_BLOB)
-    except Exception:  # noqa: BLE001 — no history is not a failure
-        log.warning("could not read the previous run report; starting the count fresh")
-        previous = None
-    document = build_run_report(
-        report, trigger=trigger, finished_at=finished_at, previous=previous
+    finished = finished_at or isoformat(utcnow())
+    document = await target.update_json(
+        LATEST_BLOB,
+        lambda previous: build_run_report(
+            report, trigger=trigger, finished_at=finished, previous=previous
+        ),
     )
-    await target.put_json(LATEST_BLOB, document)
     await target.put_json(_history_blob(document["finished_at"]), document)
     log.info("run report written: %s", document["summary"])
     return document
