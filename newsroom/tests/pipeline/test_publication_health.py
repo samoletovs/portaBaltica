@@ -1,7 +1,10 @@
 from datetime import datetime, timezone
 import asyncio
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -135,16 +138,43 @@ async def test_partial_collection_failure_is_reported(monkeypatch):
     assert "collect_elering" in result["headline"]
 
 
-def test_monitor_cli_reports_fetch_failure(monkeypatch, capsys):
-    def fail(*args, **kwargs):
-        raise OSError("offline")
-
-    monkeypatch.setattr(publication_health.urllib.request, "urlopen", fail)
-    monkeypatch.setattr("sys.argv", ["publication_health"])
+def test_monitor_cli_reports_missing_file(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr("sys.argv", ["publication_health", "--report-file", str(tmp_path / "missing.json")])
     publication_health.main()
     result = json.loads(capsys.readouterr().out)
     assert result["alert"] is True
     assert "could not be read" in result["headline"]
+
+
+@pytest.mark.parametrize("bad_day", [
+    {}, {"runs": "1", "signals": 0, "published": 0, "failures": []},
+    {"runs": -1, "signals": 0, "published": 0, "failures": []},
+    {"runs": True, "signals": 0, "published": 0, "failures": []},
+    {"runs": 1, "signals": 0, "published": 0, "failures": [None]},
+    {"runs": 1, "signals": 0, "published": 0, "failures": [["bad"]]},
+])
+def test_corrupt_previous_day_does_not_prevent_reporting(bad_day):
+    previous = report(11)
+    previous["publication_health"]["days"]["2026-12-12"] = bad_day
+    result = report(12, previous=previous, errors=["generate: failed"])
+    assert result["publication_health"]["days"]["2026-12-12"]["runs"] == 1
+    assert "generate" in verdict(result, 12)["headline"]
+    assert "health_history" in verdict(result, 12)["headline"]
+    assert "2026-12-11" in result["publication_health"]["days"]
+
+
+def test_corrupt_older_history_is_not_silently_reported_healthy():
+    previous = report(11)
+    previous["publication_health"]["days"]["2026-12-10"] = {"runs": "bad"}
+    result = report(12, previous=previous)
+    assert "2026-12-10" not in result["publication_health"]["days"]
+    assert "health_history" in verdict(result, 12)["headline"]
+
+
+@pytest.mark.parametrize("health", [None, {}, {"days": []}])
+def test_corrupt_history_container_is_reported(health):
+    result = report(12, previous={"publication_health": health})
+    assert "health_history" in verdict(result, 12)["headline"]
 
 
 def test_monitor_uses_independent_schedule_and_shared_notifier():
@@ -157,6 +187,56 @@ def test_monitor_uses_independent_schedule_and_shared_notifier():
     assert "needs.check.result != 'success'" in notify["with"]["alert"]
     assert "needs.check.outputs.alert != 'false'" in notify["with"]["alert"]
     assert notify["with"]["label"] == "publication-alert"
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"BLOB_ACCOUNT_URL": "https://primary.blob.core.windows.net/",
+          "NEWSROOM_STORAGE_ACCOUNT_URL": "https://old.blob.core.windows.net",
+          "NEWSROOM_CONTAINER_ARTICLES": "news"},
+         "https://primary.blob.core.windows.net/news/runs/latest.json"),
+        ({"NEWSROOM_STORAGE_ACCOUNT_URL": "https://fallback.blob.core.windows.net"},
+         "https://fallback.blob.core.windows.net/articles/runs/latest.json"),
+    ],
+)
+def test_workflow_fetch_uses_live_settings_and_authenticated_blob(tmp_path, settings, expected):
+    root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((root / ".github/workflows/publication-alert.yml").read_text())
+    job = workflow["jobs"]["check"]
+    assert job["permissions"]["id-token"] == "write"
+    assert any(step.get("uses") == "azure/login@v2" for step in job["steps"])
+    script = next(step["run"] for step in job["steps"] if step.get("id") == "fetch")
+    az = tmp_path / "az"
+    az.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:4] == ['functionapp', 'config', 'appsettings', 'list']:\n"
+        "    print(os.environ['FAKE_SETTINGS'])\n"
+        "elif args[:3] == ['storage', 'blob', 'download']:\n"
+        "    assert args[args.index('--auth-mode') + 1] == 'login'\n"
+        "    assert args[args.index('--blob-url') + 1] == os.environ['EXPECTED_URL']\n"
+        "    open(args[args.index('--file') + 1], 'w').write('{}')\n"
+        "else:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+               PYTHONPATH=str(root), EXPECTED_URL=expected,
+               FAKE_SETTINGS=json.dumps([{"name": k, "value": v} for k, v in settings.items()]))
+    result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "report.json").read_text()) == {}
+
+
+def test_successful_report_file_is_assessed(monkeypatch, capsys, tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({}), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["publication_health", "--report-file", str(path)])
+    publication_health.main()
+    assert json.loads(capsys.readouterr().out)["headline"] == "Publication health is unavailable"
 
 
 @pytest.mark.asyncio

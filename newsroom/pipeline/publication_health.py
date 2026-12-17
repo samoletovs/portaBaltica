@@ -5,13 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
-REPORT_URL = "https://stportabalticabpmff5so.blob.core.windows.net/articles/runs/latest.json"
 HISTORY_DAYS = 30
 DEFAULT_ZERO_DAY_THRESHOLD = 2
+
+
+def _valid_day(day: Any) -> bool:
+    return (
+        isinstance(day, dict)
+        and all(type(day.get(k)) is int and day[k] >= 0 for k in ("runs", "signals", "published"))
+        and isinstance(day.get("failures"), list)
+        and all(isinstance(s, str) and re.fullmatch(r"[a-z_]{1,40}", s) for s in day["failures"])
+    )
 
 
 def update_health(previous: Any, *, finished_at: str, trigger: str,
@@ -19,17 +27,27 @@ def update_health(previous: Any, *, finished_at: str, trigger: str,
     prior = previous.get("publication_health", {}) if isinstance(previous, dict) else {}
     prior = prior if isinstance(prior, dict) else {}
     today = datetime.fromisoformat(finished_at.replace("Z", "+00:00")).date()
-    days = {
-        key: dict(value) for key, value in prior.get("days", {}).items()
-        if isinstance(key, str) and isinstance(value, dict)
-        and (today - timedelta(days=HISTORY_DAYS - 1)).isoformat() <= key <= today.isoformat()
-    } if isinstance(prior.get("days", {}), dict) else {}
+    source = prior.get("days", {})
+    corrupt = not isinstance(source, dict)
+    if isinstance(previous, dict) and "publication_health" in previous:
+        corrupt = corrupt or not isinstance(previous["publication_health"], dict) or "days" not in prior
+    days = {}
+    for key, value in source.items() if isinstance(source, dict) else ():
+        if not isinstance(key, str):
+            corrupt = True
+        elif (today - timedelta(days=HISTORY_DAYS - 1)).isoformat() <= key <= today.isoformat():
+            if _valid_day(value):
+                days[key] = dict(value)
+            else:
+                corrupt = True
     key = today.isoformat()
     day = days.setdefault(key, {"runs": 0, "signals": 0, "published": 0, "failures": []})
     day["runs"] += 1
     day["signals"] += signals
     day["published"] += published
     failures = set(day["failures"])
+    if corrupt:
+        failures.add("health_history")
     for error in errors:
         stage = str(error).split(":", 1)[0].split(" ", 1)[0]
         failures.add(stage if re.fullmatch(r"[a-z_]{1,40}", stage) else "run")
@@ -56,9 +74,7 @@ def assess_health(document: Any, *, now: datetime, zero_day_threshold: int = DEF
         day = days.get(date)
         if day is None:
             continue
-        if (not isinstance(day, dict) or not isinstance(day.get("failures"), list)
-                or any(not isinstance(stage, str) or not re.fullmatch(r"[a-z_]{1,40}", stage)
-                       for stage in day["failures"])):
+        if not _valid_day(day):
             return result("Publication health is unavailable")
         if day["failures"]:
             return result(f"Newsroom run failed: {', '.join(day['failures'])}")
@@ -78,7 +94,7 @@ def assess_health(document: Any, *, now: datetime, zero_day_threshold: int = DEF
         day = days.get((now.date() - timedelta(days=offset)).isoformat())
         if not isinstance(day, dict):
             break
-        if any(type(day.get(k)) is not int or day[k] < 0 for k in ("runs", "signals", "published")):
+        if not _valid_day(day):
             return result("Publication health is unavailable")
         if not day["runs"] or not day["signals"] or day["published"] or day.get("failures"):
             break
@@ -90,11 +106,12 @@ def assess_health(document: Any, *, now: datetime, zero_day_threshold: int = DEF
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check newsroom publication health")
+    parser.add_argument("--report-file", required=True, type=Path)
     parser.add_argument("--zero-day-threshold", type=int, default=DEFAULT_ZERO_DAY_THRESHOLD)
     args = parser.parse_args()
     try:
-        with urllib.request.urlopen(REPORT_URL, timeout=15) as response:
-            document = json.loads(response.read(1024 * 1024 + 1))
+        with args.report_file.open("rb") as report:
+            document = json.loads(report.read(1024 * 1024 + 1))
         verdict = assess_health(document, now=datetime.now(timezone.utc), zero_day_threshold=args.zero_day_threshold)
     except Exception:  # noqa: BLE001 — an unreadable monitor must alert
         verdict = {"alert": True, "headline": "Publication health report could not be read"}
