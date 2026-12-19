@@ -354,7 +354,9 @@ async def run_once(
                             },
                         }
                 try:
-                    report.series = await collect_open_data(client, evidence=evidence) if evidence is not None else await collect_open_data(client)
+                    report.series = await collect_open_data(client, evidence=evidence, errors=report.errors)
+                    if not report.series:
+                        report.errors.append("collect_open_data: no data series collected")
                 finally:
                     if evidence is not None:
                         if not evidence.outcomes:

@@ -122,6 +122,7 @@ from typing import Any, Mapping
 from newsroom.pipeline import config
 from newsroom.pipeline.models import isoformat, utcnow
 from newsroom.pipeline.publish import ArticleStore
+from newsroom.pipeline.publication_health import record_failure, update_health
 from newsroom.pipeline.write.accounting import summarize_attempts
 from newsroom.validator import states_a_panel_cause
 
@@ -136,7 +137,9 @@ LATEST_BLOB = "runs/latest.json"
 #: does not have to know the cron expression.
 STALE_AFTER_HOURS = 26
 
-REPORT_VERSION = 1
+#: 2 adds ``publication_health``. The publication monitor judges a version-1
+#: report on its errors and age alone, so the first deploy does not alert.
+REPORT_VERSION = 2
 
 #: How much of a rejection's detail this document carries. The check names are
 #: never cut — they are the part a reader filters on — but the detail can run
@@ -465,6 +468,12 @@ def build_run_report(
             "last_original_at": last_original_at,
             "runs_without_originals": runs_without_originals,
         },
+        "publication_health": update_health(
+            previous, finished_at=finished, trigger=trigger,
+            signals=len(getattr(getattr(report, "ranking", None), "selected", ()) or ()),
+            published=sum(1 for g in generated if getattr(g, "article", None) in published),
+            errors=list(getattr(report, "errors", ()) or ()),
+        ),
         # Which beats made the page. A front page is a shape, not just a count:
         # three trade stories and no maritime is not one an editor would lay
         # out, and until the balance-of-payments family map landed that is
@@ -528,16 +537,34 @@ async def write_run_report(
 ) -> dict[str, Any]:
     """Write the report to ``runs/latest.json`` and to the dated history."""
     target = store or ArticleStore()
-    try:
-        previous = await target.read_json(LATEST_BLOB)
-    except Exception:  # noqa: BLE001 — no history is not a failure
-        log.warning("could not read the previous run report; starting the count fresh")
-        previous = None
-    document = build_run_report(
-        report, trigger=trigger, finished_at=finished_at, previous=previous
+    finished = finished_at or isoformat(utcnow())
+    document = await target.update_json(
+        LATEST_BLOB,
+        lambda previous: build_run_report(
+            report, trigger=trigger, finished_at=finished, previous=previous
+        ),
     )
-    await target.put_json(LATEST_BLOB, document)
-    await target.put_json(_history_blob(document["finished_at"]), document)
+    history_blob = _history_blob(document["finished_at"])
+    try:
+        await target.put_json(history_blob, document)
+    except Exception:
+        # The latest report is already durable. Record the archive failure in
+        # its health aggregate so the monitor cannot treat this run as clean.
+        try:
+            await target.update_json(
+                LATEST_BLOB,
+                lambda previous: {
+                    **(previous if isinstance(previous, dict) else {}),
+                    "publication_health": record_failure(
+                        previous.get("publication_health") if isinstance(previous, dict) else None,
+                        day=document["finished_at"][:10],
+                        stage="report_history",
+                    ),
+                },
+            )
+        except Exception:
+            log.exception("failed to record run history write failure")
+        raise
     log.info("run report written: %s", document["summary"])
     return document
 

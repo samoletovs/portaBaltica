@@ -1460,15 +1460,20 @@ async def collect_elering(http: CollectorHttp, *, days: int = 120) -> list[TimeS
     return parse_elering(payload, retrieved_at=result.item.retrieved_at, url=result.item.url)
 
 
-async def collect_open_data(http: CollectorHttp, *, evidence: EvidenceService | None = None) -> list[TimeSeries]:
+async def collect_open_data(
+    http: CollectorHttp, *, evidence: EvidenceService | None = None,
+    errors: list[str] | None = None,
+) -> list[TimeSeries]:
     """Every tier A collector. A failing source costs coverage, never accuracy."""
     series: list[TimeSeries] = []
     eurostat = collect_eurostat(http, evidence=evidence) if evidence is not None else collect_eurostat(http)
     for name, coroutine in (("elering", collect_elering(http)), ("eurostat", eurostat)):
         try:
             series.extend(await coroutine)
-        except Exception:  # noqa: BLE001 - one bad source must not sink the run
+        except Exception as exc:  # noqa: BLE001 - one bad source must not sink the run
             log.exception("%s collector failed; continuing with fewer series", name)
+            if errors is not None:
+                errors.append(f"collect_{name}: {exc}")
     log.info("collected %d series from tier A sources", len(series))
     return series
 
