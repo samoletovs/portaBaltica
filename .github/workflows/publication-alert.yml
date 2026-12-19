@@ -2,10 +2,9 @@ name: Newsroom publication alert
 
 # Tell somebody when the newsroom stops publishing as it should.
 #
-# The run report is in the public `articles` container. deploy.yml gives the
-# site that container as VITE_ARTICLES_BASE_URL, and /api/system-status already
-# reads this same report (api/shared/statusChecks.js). Reading it needs no Azure
-# sign-in, so this monitor holds no Azure credentials.
+# Read the report from the Function App's configured storage account and
+# container using GitHub's existing federated Azure identity. This avoids
+# relying on anonymous access to the private articles container.
 #
 # Daily at 16:37 UTC. The check alerts when no timer run finished after the
 # latest slot of the report's own `schedule`, with 30 minutes of grace. A timer
@@ -32,14 +31,12 @@ concurrency:
   group: publication-alert
   cancel-in-progress: false
 
-env:
-  REPORT_URL: https://stportabalticabpmff5so.blob.core.windows.net/articles/runs/latest.json
-
 jobs:
   check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     outputs:
       alert: ${{ steps.judge.outputs.alert }}
       headline: ${{ steps.judge.outputs.headline }}
@@ -49,10 +46,41 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Read the published run report
-        run: >-
-          curl --fail --silent --show-error --location --max-time 30
-          --retry 3 --retry-all-errors --output report.json "$REPORT_URL"
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Read configured run report
+        id: fetch
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from urllib.parse import quote
+
+          names = ("BLOB_ACCOUNT_URL", "NEWSROOM_STORAGE_ACCOUNT_URL",
+                   "NEWSROOM_CONTAINER_ARTICLES", "NEWSROOM_ARTICLES_CONTAINER")
+          query = "[?" + " || ".join(f"name=='{name}'" for name in names) + "].{name:name,value:value}"
+          settings = json.loads(subprocess.check_output([
+              "az", "functionapp", "config", "appsettings", "list",
+              "--name", "portabaltica-func", "--resource-group", "portabaltica-rg",
+              "--query", query, "--output", "json",
+          ]))
+          for name in names:
+              os.environ.pop(name, None)
+          for setting in settings:
+              if setting["name"] in names and setting["value"] is not None:
+                  os.environ[setting["name"]] = setting["value"]
+          from newsroom.pipeline import config
+          if not config.STORAGE_ACCOUNT_URL:
+              raise ValueError("Function App has no configured blob account")
+          url = f"{config.STORAGE_ACCOUNT_URL.rstrip('/')}/{quote(config.ARTICLES_CONTAINER, safe='')}/runs/latest.json"
+          subprocess.run([
+              "az", "storage", "blob", "download", "--auth-mode", "login",
+              "--blob-url", url, "--file", "report.json", "--no-progress", "--output", "none",
+          ], check=True)
+          PY
       - name: Judge publication health
         id: judge
         env:

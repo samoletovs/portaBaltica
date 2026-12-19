@@ -109,11 +109,18 @@ def _missed_run(document: dict, last_timer: datetime, now: datetime) -> dict | N
 
 
 def _valid_day(day: Any) -> bool:
-    return (
+    valid = (
         isinstance(day, dict)
         and all(type(day.get(k)) is int and day[k] >= 0 for k in ("runs", "signals", "published"))
         and isinstance(day.get("failures"), list)
         and all(isinstance(s, str) and _STAGE.fullmatch(s) for s in day["failures"])
+    )
+    if not valid or "missed_days" not in day:
+        return valid
+    missed_days = day["missed_days"]
+    return isinstance(missed_days, list) and all(
+        isinstance(item, str) and (parsed := _iso_date(item)) is not None and parsed.isoformat() == item
+        for item in missed_days
     )
 
 
@@ -135,19 +142,30 @@ def update_health(previous: Any, *, finished_at: str, trigger: str,
                 days[key] = dict(value)
             else:
                 corrupt = True
+
+    since = _iso_date(prior.get("since"))
+    if corrupt or since is None or since > today:
+        since = today
+    missed_days = []
+    start = max(since, today - timedelta(days=HISTORY_DAYS - 1))
+    for offset in range((today - start).days):
+        completed_day = (start + timedelta(days=offset)).isoformat()
+        entry = days.get(completed_day)
+        if entry is None or not entry["runs"]:
+            missed_days.append(completed_day)
+
     key = today.isoformat()
     day = days.setdefault(key, {"runs": 0, "signals": 0, "published": 0, "failures": []})
     day["runs"] += 1
     day["signals"] += signals
     day["published"] += published
+    if missed_days:
+        day["missed_days"] = sorted(set(day.get("missed_days", ())) | set(missed_days))
     failures = set(day["failures"])
     if corrupt:
         failures.add("health_history")
     failures.update(_stage(error) for error in errors)
     day["failures"] = sorted(failures)
-    since = _iso_date(prior.get("since"))
-    if corrupt or since is None or since > today:
-        since = today
     # The first report with health follows one without it. Carry that report's
     # timer completion so a manual run then does not hide the timer's state.
     legacy_timer = None
@@ -160,6 +178,30 @@ def update_health(previous: Any, *, finished_at: str, trigger: str,
         "last_timer_at": finished_at if trigger == "timer"
         else prior.get("last_timer_at") or legacy_timer,
     }
+
+
+def record_failure(health: Any, *, day: str, stage: str) -> dict:
+    """Add a report-writing failure to the daily aggregate without counting a run."""
+    data = health if isinstance(health, dict) else {}
+    source_days = data.get("days")
+    days = dict(source_days) if isinstance(source_days, dict) else {}
+    existing = days.get(day)
+    if _valid_day(existing):
+        entry = dict(existing)
+    else:
+        entry = {"runs": 0, "signals": 0, "published": 0, "failures": []}
+        if existing is not None:
+            entry["failures"].append("health_history")
+    entry["failures"] = sorted(set(entry["failures"]) | {stage})
+    days[day] = entry
+
+    day_date = _iso_date(day)
+    since = _iso_date(data.get("since"))
+    if day_date is None:
+        raise ValueError(f"invalid health day: {day}")
+    if since is None or since > day_date:
+        since = day_date
+    return {**data, "since": since.isoformat(), "days": days}
 
 
 def _assess_legacy(document: dict, *, now: datetime, stale_after: timedelta) -> dict:
@@ -212,8 +254,13 @@ def assess_health(document: Any, *, now: datetime, zero_day_threshold: int = DEF
     if now - timer > stale_after:
         return _verdict("Newsroom timer is overdue")
 
-    # Every completed UTC day since tracking began must have a run. Yesterday
-    # was already validated above when present.
+    for offset in range(2):
+        day = days.get((today - timedelta(days=offset)).isoformat())
+        if day and day.get("missed_days"):
+            return _verdict(f"No newsroom run recorded on {day['missed_days'][0]}")
+
+    # Yesterday must have a report even if the schedule parser cannot identify
+    # a daily slot. Missing older days are carried forward by update_health.
     yesterday = today - timedelta(days=1)
     since = _iso_date(health.get("since"))
     if since is not None and since <= yesterday:

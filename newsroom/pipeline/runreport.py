@@ -122,7 +122,7 @@ from typing import Any, Mapping
 from newsroom.pipeline import config
 from newsroom.pipeline.models import isoformat, utcnow
 from newsroom.pipeline.publish import ArticleStore
-from newsroom.pipeline.publication_health import update_health
+from newsroom.pipeline.publication_health import record_failure, update_health
 from newsroom.pipeline.write.accounting import summarize_attempts
 from newsroom.validator import states_a_panel_cause
 
@@ -544,7 +544,27 @@ async def write_run_report(
             report, trigger=trigger, finished_at=finished, previous=previous
         ),
     )
-    await target.put_json(_history_blob(document["finished_at"]), document)
+    history_blob = _history_blob(document["finished_at"])
+    try:
+        await target.put_json(history_blob, document)
+    except Exception:
+        # The latest report is already durable. Record the archive failure in
+        # its health aggregate so the monitor cannot treat this run as clean.
+        try:
+            await target.update_json(
+                LATEST_BLOB,
+                lambda previous: {
+                    **(previous if isinstance(previous, dict) else {}),
+                    "publication_health": record_failure(
+                        previous.get("publication_health") if isinstance(previous, dict) else None,
+                        day=document["finished_at"][:10],
+                        stage="report_history",
+                    ),
+                },
+            )
+        except Exception:
+            log.exception("failed to record run history write failure")
+        raise
     log.info("run report written: %s", document["summary"])
     return document
 

@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
 import asyncio
 import json
+import os
 from pathlib import Path
-import re
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -75,11 +77,13 @@ def test_already_published_findings_are_not_new_opportunities():
     assert verdict(today, 12)["alert"] is False
 
 
-def test_missing_day_does_not_count_as_an_unexpected_zero():
+def test_missing_completed_day_alerts_without_counting_it_as_a_zero_day():
     first = report(9, signals=1)
     second = report(11, previous=first, signals=1)
     today = report(12, previous=second)
-    assert verdict(today, 12)["alert"] is False
+    result = verdict(today, 12)
+    assert result["alert"] is True
+    assert "2026-12-10" in result["headline"]
 
 
 def test_manual_run_does_not_hide_a_stalled_timer():
@@ -265,19 +269,46 @@ def test_monitor_uses_independent_schedule_and_shared_notifier():
     assert notify["with"]["label"] == "publication-alert"
 
 
-def test_monitor_reads_the_public_report_without_azure_credentials():
+def test_monitor_reads_the_configured_report_with_oidc_and_storage_login(tmp_path):
     root = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load((root / ".github/workflows/publication-alert.yml").read_text(encoding="utf-8"))
-    deploy = (root / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    status = (root / "api/shared/statusChecks.js").read_text(encoding="utf-8")
-    base = re.search(r"VITE_ARTICLES_BASE_URL: (\S+)", deploy).group(1)
-    assert workflow["env"]["REPORT_URL"] == f"{base}/{LATEST_BLOB}"
-    assert f"'{base}'" in status
     job = workflow["jobs"]["check"]
-    assert "id-token" not in job["permissions"]
-    steps = " ".join(str(step) for step in job["steps"])
-    assert "azure/login" not in steps and "appsettings" not in steps
-    assert '"$REPORT_URL"' in steps
+    assert job["permissions"]["id-token"] == "write"
+    assert any(step.get("uses") == "azure/login@v2" for step in job["steps"])
+    script = next(step["run"] for step in job["steps"] if step.get("id") == "fetch")
+    az = tmp_path / "az"
+    az.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:4] == ['functionapp', 'config', 'appsettings', 'list']:\n"
+        "    print(os.environ['FAKE_SETTINGS'])\n"
+        "elif args[:3] == ['storage', 'blob', 'download']:\n"
+        "    assert args[args.index('--auth-mode') + 1] == 'login'\n"
+        "    assert args[args.index('--blob-url') + 1] == os.environ['EXPECTED_URL']\n"
+        "    open(args[args.index('--file') + 1], 'w').write('{}')\n"
+        "else:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    settings_cases = [
+        ({"BLOB_ACCOUNT_URL": "https://primary.blob.core.windows.net/",
+          "NEWSROOM_STORAGE_ACCOUNT_URL": "https://old.blob.core.windows.net",
+          "NEWSROOM_CONTAINER_ARTICLES": "news"},
+         "https://primary.blob.core.windows.net/news/runs/latest.json"),
+        ({"NEWSROOM_STORAGE_ACCOUNT_URL": "https://fallback.blob.core.windows.net"},
+         "https://fallback.blob.core.windows.net/articles/runs/latest.json"),
+    ]
+    for settings, expected in settings_cases:
+        env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                   PYTHONPATH=str(root), EXPECTED_URL=expected,
+                   FAKE_SETTINGS=json.dumps([{"name": k, "value": v} for k, v in settings.items()]))
+        result = subprocess.run(
+            ["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads((tmp_path / "report.json").read_text()) == {}
 
 
 def test_successful_report_file_is_assessed(monkeypatch, capsys, tmp_path):
@@ -305,6 +336,36 @@ async def test_concurrent_local_reports_preserve_both_outcomes(tmp_path):
     day = latest["publication_health"]["days"]["2026-12-12"]
     assert day["runs"] == 2
     assert day["failures"] == ["collect_elering", "generate"]
+
+
+@pytest.mark.asyncio
+async def test_history_write_failure_is_reported_without_double_counting_the_run():
+    from newsroom.pipeline.runreport import write_run_report
+
+    class Store:
+        latest = None
+
+        async def update_json(self, name, update):
+            assert name == LATEST_BLOB
+            self.latest = update(self.latest)
+            return self.latest
+
+        async def put_json(self, name, payload):
+            assert name == "runs/2026-12-12/120000.json"
+            raise OSError("history storage unavailable")
+
+    store = Store()
+    with pytest.raises(OSError, match="history storage unavailable"):
+        await write_run_report(
+            RunReport(), trigger="timer", store=store,
+            finished_at="2026-12-12T12:00:00Z",
+        )
+
+    day = store.latest["publication_health"]["days"]["2026-12-12"]
+    assert day["runs"] == 1
+    assert day["failures"] == ["report_history"]
+    assert verdict(store.latest, 12)["alert"] is True
+    assert "report_history" in verdict(store.latest, 12)["headline"]
 
 
 @pytest.mark.asyncio
