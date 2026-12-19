@@ -26,7 +26,8 @@ flowchart TD
 Follow the [newsroom run](newsroom/pipeline/run.py), [publication code](newsroom/pipeline/publish.py),
 [publication monitor](.github/workflows/publication-alert.yml)
 and [newsroom guide](newsroom/README.md) for the other article types.
-The hourly monitor alerts on run failures, an overdue timer, or two consecutive
+The daily monitor reads the public run report. It alerts on a failed run, a
+missed scheduled run, a completed UTC day without a run, or two consecutive
 completed UTC days with selected findings but no published originals. A day
 without selected findings is quiet, not a missed target.
 

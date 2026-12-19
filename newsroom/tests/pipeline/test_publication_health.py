@@ -1,10 +1,8 @@
 from datetime import datetime, timezone
 import asyncio
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -13,10 +11,10 @@ import yaml
 from newsroom.pipeline import publication_health
 from newsroom.pipeline.publication_health import assess_health
 from newsroom.pipeline.run import RunReport
-from newsroom.pipeline.runreport import build_run_report
+from newsroom.pipeline.runreport import LATEST_BLOB, build_run_report
 
 
-def report(day, *, previous=None, signals=0, published=False, errors=(), trigger="timer"):
+def report(day, *, previous=None, signals=0, published=False, errors=(), trigger="timer", hour=12):
     article = SimpleNamespace(id="original", tier="A")
     generated = [SimpleNamespace(article=article, publishable=True)] if published else []
     run = RunReport(
@@ -25,7 +23,7 @@ def report(day, *, previous=None, signals=0, published=False, errors=(), trigger
     )
     return build_run_report(
         run, trigger=trigger, previous=previous,
-        finished_at=f"2026-12-{day:02d}T12:00:00Z",
+        finished_at=f"2026-12-{day:02d}T{hour:02d}:00:00Z",
     )
 
 
@@ -96,6 +94,84 @@ def test_unavailable_health_is_not_a_quiet_day():
     result = verdict({}, 12)
     assert result["alert"] is True
     assert "unavailable" in result["headline"].lower()
+
+
+def test_current_report_without_health_is_unavailable():
+    document = report(12)
+    del document["publication_health"]
+    result = verdict(document, 12)
+    assert result["alert"] is True
+    assert "unavailable" in result["headline"].lower()
+
+
+@pytest.mark.parametrize(("legacy", "alert", "words"), [
+    ({"finished_at": "2026-12-12T12:00:00Z", "errors": []}, False, "current"),
+    ({"finished_at": "2026-12-12T12:00:00Z", "errors": ["generate: failed"]}, True, "generate"),
+    ({"finished_at": "2026-12-10T12:00:00Z", "errors": []}, True, "overdue"),
+])
+def test_report_from_before_health_tracking_is_judged_on_errors_and_age(legacy, alert, words):
+    result = verdict({"version": 1, "stale_after_hours": 26, **legacy}, 12)
+    assert result["alert"] is alert
+    assert words in result["headline"].lower()
+
+
+def test_first_health_report_after_upgrade_keeps_the_timer_and_does_not_alert():
+    legacy = {"version": 1, "trigger": "timer", "finished_at": "2026-12-11T14:00:00Z", "errors": []}
+    manual = report(12, previous=legacy, trigger="manual")
+    assert manual["publication_health"]["last_timer_at"] == "2026-12-11T14:00:00Z"
+    assert verdict(manual, 12)["alert"] is False
+
+
+def test_completed_day_without_a_run_alerts():
+    first = report(10)
+    today = report(12, previous=first, hour=1)
+    result = verdict(today, 12)
+    assert result["alert"] is True
+    assert "2026-12-11" in result["headline"]
+
+
+def test_overdue_bound_comes_from_the_report():
+    document = report(12, hour=2)
+    assert verdict(document, 12)["alert"] is False
+    document["stale_after_hours"] = 6
+    result = verdict(document, 12)
+    assert result["alert"] is True
+    assert "overdue" in result["headline"]
+
+
+def test_missed_scheduled_run_alerts_before_the_staleness_bound():
+    first = report(10, hour=17)
+    document = report(11, previous=first, hour=17)
+    document["schedule"] = "0 0 5,11,17 * * *"
+    result = assess_health(document, now=datetime(2026, 12, 12, 16, 37, tzinfo=timezone.utc))
+    assert result["alert"] is True
+    assert "2026-12-12 11:00" in result["headline"]
+
+
+def test_run_still_in_its_grace_window_is_not_missed():
+    document = report(11, hour=14)
+    assert assess_health(document, now=datetime(2026, 12, 12, 14, 20, tzinfo=timezone.utc))["alert"] is False
+
+
+def test_missed_run_is_checked_on_a_report_from_before_health_tracking():
+    legacy = {"version": 1, "trigger": "timer", "schedule": "0 0 14 * * *",
+              "finished_at": "2026-12-11T14:03:00Z", "errors": []}
+    result = assess_health(legacy, now=datetime(2026, 12, 12, 16, 37, tzinfo=timezone.utc))
+    assert result["alert"] is True
+    assert "2026-12-12 14:00" in result["headline"]
+
+
+@pytest.mark.parametrize(("schedule", "expected"), [
+    ("0 0 5,11,17 * * *", datetime(2026, 12, 12, 11, tzinfo=timezone.utc)),
+    ("0 */20 9-17 * * *", datetime(2026, 12, 12, 16, 20, tzinfo=timezone.utc)),
+    ("0 0 18 * * *", datetime(2026, 12, 11, 18, tzinfo=timezone.utc)),
+    ("0 0 15 * * 0", None),
+    ("00:05:00", None),
+    ("0 0 25 * * *", None),
+])
+def test_only_daily_schedules_define_an_expected_run(schedule, expected):
+    before = datetime(2026, 12, 12, 16, 37, tzinfo=timezone.utc)
+    assert publication_health._latest_scheduled_run(schedule, before) == expected
 
 
 @pytest.mark.asyncio
@@ -189,46 +265,19 @@ def test_monitor_uses_independent_schedule_and_shared_notifier():
     assert notify["with"]["label"] == "publication-alert"
 
 
-@pytest.mark.parametrize(
-    ("settings", "expected"),
-    [
-        ({"BLOB_ACCOUNT_URL": "https://primary.blob.core.windows.net/",
-          "NEWSROOM_STORAGE_ACCOUNT_URL": "https://old.blob.core.windows.net",
-          "NEWSROOM_CONTAINER_ARTICLES": "news"},
-         "https://primary.blob.core.windows.net/news/runs/latest.json"),
-        ({"NEWSROOM_STORAGE_ACCOUNT_URL": "https://fallback.blob.core.windows.net"},
-         "https://fallback.blob.core.windows.net/articles/runs/latest.json"),
-    ],
-)
-def test_workflow_fetch_uses_live_settings_and_authenticated_blob(tmp_path, settings, expected):
+def test_monitor_reads_the_public_report_without_azure_credentials():
     root = Path(__file__).resolve().parents[3]
-    workflow = yaml.safe_load((root / ".github/workflows/publication-alert.yml").read_text())
+    workflow = yaml.safe_load((root / ".github/workflows/publication-alert.yml").read_text(encoding="utf-8"))
+    deploy = (root / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    status = (root / "api/shared/statusChecks.js").read_text(encoding="utf-8")
+    base = re.search(r"VITE_ARTICLES_BASE_URL: (\S+)", deploy).group(1)
+    assert workflow["env"]["REPORT_URL"] == f"{base}/{LATEST_BLOB}"
+    assert f"'{base}'" in status
     job = workflow["jobs"]["check"]
-    assert job["permissions"]["id-token"] == "write"
-    assert any(step.get("uses") == "azure/login@v2" for step in job["steps"])
-    script = next(step["run"] for step in job["steps"] if step.get("id") == "fetch")
-    az = tmp_path / "az"
-    az.write_text(
-        f"#!{sys.executable}\n"
-        "import json, os, sys\n"
-        "args = sys.argv[1:]\n"
-        "if args[:4] == ['functionapp', 'config', 'appsettings', 'list']:\n"
-        "    print(os.environ['FAKE_SETTINGS'])\n"
-        "elif args[:3] == ['storage', 'blob', 'download']:\n"
-        "    assert args[args.index('--auth-mode') + 1] == 'login'\n"
-        "    assert args[args.index('--blob-url') + 1] == os.environ['EXPECTED_URL']\n"
-        "    open(args[args.index('--file') + 1], 'w').write('{}')\n"
-        "else:\n"
-        "    raise SystemExit(1)\n",
-        encoding="utf-8",
-    )
-    az.chmod(0o755)
-    env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-               PYTHONPATH=str(root), EXPECTED_URL=expected,
-               FAKE_SETTINGS=json.dumps([{"name": k, "value": v} for k, v in settings.items()]))
-    result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert json.loads((tmp_path / "report.json").read_text()) == {}
+    assert "id-token" not in job["permissions"]
+    steps = " ".join(str(step) for step in job["steps"])
+    assert "azure/login" not in steps and "appsettings" not in steps
+    assert '"$REPORT_URL"' in steps
 
 
 def test_successful_report_file_is_assessed(monkeypatch, capsys, tmp_path):

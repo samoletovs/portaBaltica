@@ -137,7 +137,9 @@ LATEST_BLOB = "runs/latest.json"
 #: does not have to know the cron expression.
 STALE_AFTER_HOURS = 26
 
-REPORT_VERSION = 1
+#: 2 adds ``publication_health``. The publication monitor judges a version-1
+#: report on its errors and age alone, so the first deploy does not alert.
+REPORT_VERSION = 2
 
 #: How much of a rejection's detail this document carries. The check names are
 #: never cut — they are the part a reader filters on — but the detail can run
