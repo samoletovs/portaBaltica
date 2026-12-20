@@ -1,0 +1,127 @@
+name: Newsroom publication alert
+
+# Tell somebody when the newsroom stops publishing as it should.
+#
+# Read the report from the Function App's configured storage account and
+# container with the repository's existing Azure identity, so the monitor does
+# not depend on anonymous access to the articles container (main.bicep declares
+# it private). No new credential or role is needed. Verified 2026-12-20 with
+# `az ad app federated-credential list` and `az role assignment list`:
+#   - secrets.AZURE_CLIENT_ID is the CI principal `portabaltica-github-deploy`
+#     (AGENTS.md). It trusts only `repo:samoletovs/portaBaltica:ref:refs/heads/master`,
+#     so only runs on master (schedule, push, dispatch) can sign in.
+#   - It holds Website Contributor on `portabaltica-func` (reads the storage app
+#     settings) and Storage Blob Data Contributor on `stportabalticabpmff5so`
+#     (downloads runs/latest.json). This job only reads.
+#   - visit-stats.yml already signs in with this identity on a schedule.
+#
+# Daily at 16:37 UTC. The check alerts when no timer run finished after the
+# latest slot of the report's own `schedule`, with 30 minutes of grace. A timer
+# that stops is reported by the first check after its next slot. On a schedule
+# with several runs a day, one missed slot followed by a successful run is not
+# reported. alert-notify.yml sends one Telegram message for each alerting run,
+# so a faster schedule only repeats it.
+
+on:
+  schedule:
+    - cron: '37 16 * * *'
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/publication-alert.yml'
+      - 'newsroom/pipeline/publication_health.py'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: publication-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      alert: ${{ steps.judge.outputs.alert }}
+      headline: ${{ steps.judge.outputs.headline }}
+      message: ${{ steps.judge.outputs.message }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Read configured run report
+        id: fetch
+        run: |
+          python - <<'PY'
+          import json, os, subprocess
+          from urllib.parse import quote
+
+          names = ("BLOB_ACCOUNT_URL", "NEWSROOM_STORAGE_ACCOUNT_URL",
+                   "NEWSROOM_CONTAINER_ARTICLES", "NEWSROOM_ARTICLES_CONTAINER")
+          query = "[?" + " || ".join(f"name=='{name}'" for name in names) + "].{name:name,value:value}"
+          settings = json.loads(subprocess.check_output([
+              "az", "functionapp", "config", "appsettings", "list",
+              "--name", "portabaltica-func", "--resource-group", "portabaltica-rg",
+              "--query", query, "--output", "json",
+          ]))
+          for name in names:
+              os.environ.pop(name, None)
+          for setting in settings:
+              if setting["name"] in names and setting["value"] is not None:
+                  os.environ[setting["name"]] = setting["value"]
+          from newsroom.pipeline import config
+          if not config.STORAGE_ACCOUNT_URL:
+              raise ValueError("Function App has no configured blob account")
+          url = f"{config.STORAGE_ACCOUNT_URL.rstrip('/')}/{quote(config.ARTICLES_CONTAINER, safe='')}/runs/latest.json"
+          subprocess.run([
+              "az", "storage", "blob", "download", "--auth-mode", "login",
+              "--blob-url", url, "--file", "report.json", "--no-progress", "--output", "none",
+          ], check=True)
+          PY
+      - name: Judge publication health
+        id: judge
+        env:
+          ZERO_DAY_THRESHOLD: '2'
+        run: |
+          set -euo pipefail
+          python -m newsroom.pipeline.publication_health --report-file report.json --zero-day-threshold "$ZERO_DAY_THRESHOLD" > verdict.json
+          python - <<'PY'
+          import json, os, re
+          with open("verdict.json", encoding="utf-8") as f:
+              verdict = json.load(f)
+          if type(verdict.get("alert")) is not bool or not isinstance(verdict.get("headline"), str):
+              raise ValueError("invalid publication health verdict")
+          headline = verdict["headline"]
+          # Only the plain text that publication_health writes may reach
+          # GITHUB_OUTPUT and the notifier.
+          if not re.fullmatch(r"[A-Za-z0-9 ,.:;_-]{1,160}", headline):
+              raise ValueError("invalid publication health headline")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"alert={str(verdict['alert']).lower()}", file=output)
+              print(f"headline={headline}", file=output)
+              print(f"message=portaBaltica newsroom: {headline}.", file=output)
+          PY
+
+  notify:
+    needs: check
+    if: always()
+    uses: ./.github/workflows/alert-notify.yml
+    with:
+      alert: ${{ (needs.check.result != 'success' || needs.check.outputs.alert != 'false') && 'true' || 'false' }}
+      headline: ${{ needs.check.outputs.headline || 'Publication health monitor failed' }}
+      message: ${{ needs.check.outputs.message || 'The publication health monitor did not produce a verdict.' }}
+      label: publication-alert
+      subject: Newsroom publication health
+    secrets: inherit

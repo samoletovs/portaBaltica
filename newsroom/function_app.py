@@ -41,7 +41,7 @@ import logging  # noqa: E402
 import azure.functions as func  # noqa: E402
 
 from newsroom.pipeline import config  # noqa: E402
-from newsroom.pipeline.run import run_once  # noqa: E402
+from newsroom.pipeline.run import RunReport, run_once  # noqa: E402
 from newsroom.pipeline.runreport import write_run_report  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -65,7 +65,11 @@ async def _run_and_report(trigger: str):
     2026-08-25 was, that is indistinguishable from the timer never firing. The
     report is written whatever the outcome, so silence becomes readable.
     """
-    report = await run_once()
+    try:
+        report = await run_once()
+    except Exception as exc:  # noqa: BLE001 — record an otherwise invisible failed run
+        log.exception("edition failed")
+        report = RunReport(errors=[f"run: {exc}"])
     log.info("edition: %s", report.summary())
     for error in report.errors:
         log.error("edition error: %s", error)

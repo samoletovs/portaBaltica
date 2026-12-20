@@ -18,10 +18,18 @@ flowchart TD
     Gate -->|No| Stop["Keep the draft out of the published feed"]
     Gate -->|Yes| Publish["Write the article and update the static index"]
     Publish --> Reader["Reader opens the story and its provenance"]
+    Timer --> Report["Record daily publication health"]
+    Report --> Monitor["Scheduled publication-health monitor"]
+    Monitor -->|Failure, overdue timer or repeated unexpected zero days| Alert["Notify operators"]
 ```
 
-Follow the [newsroom run](newsroom/pipeline/run.py), [publication code](newsroom/pipeline/publish.py)
+Follow the [newsroom run](newsroom/pipeline/run.py), [publication code](newsroom/pipeline/publish.py),
+[publication monitor](.github/workflows/publication-alert.yml)
 and [newsroom guide](newsroom/README.md) for the other article types.
+The daily monitor reads the public run report. It alerts on a failed run, a
+missed scheduled run, a completed UTC day without a run, or two consecutive
+completed UTC days with selected findings but no published originals. A day
+without selected findings is quiet, not a missed target.
 
 ## Routes
 

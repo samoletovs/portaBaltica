@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from newsroom.pipeline import config
 from newsroom.pipeline.ids import slug_problem
@@ -21,6 +22,7 @@ from newsroom.pipeline.safety import UnregisteredSourceError, registry
 from newsroom.validator import is_servable as article_is_servable
 
 log = logging.getLogger(__name__)
+_local_update_lock = threading.Lock()
 
 #: How long a reader's browser may reuse a copy without asking.
 #:
@@ -324,6 +326,55 @@ class ArticleStore:
         a second copy of all three.
         """
         return await asyncio.to_thread(self._put_json, name, payload, cache_control)
+
+    def _update_json(self, name: str, update: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
+        container = self._container_client()
+        if container is None:
+            with _local_update_lock:
+                try:
+                    previous = self._read_authoritative(name)
+                except ValueError:
+                    previous = None
+                document = update(previous)
+                self._put_json(name, document, _INDEX_CACHE_CONTROL)
+                return document
+
+        from azure.core import MatchConditions
+        from azure.core.exceptions import ResourceExistsError, ResourceModifiedError, ResourceNotFoundError
+
+        for _ in range(10):
+            try:
+                blob = container.download_blob(name)
+                etag = blob.properties.etag
+                try:
+                    previous = json.loads(blob.readall())
+                except ValueError:
+                    previous = None
+            except ResourceNotFoundError as exc:
+                if exc.error_code != "BlobNotFound":
+                    raise
+                previous, etag = None, None
+            document = update(previous)
+            body = json.dumps(document, ensure_ascii=False, indent=2).encode("utf-8")
+            options = {"overwrite": False} if etag is None else {
+                "overwrite": True, "etag": etag, "match_condition": MatchConditions.IfNotModified,
+            }
+            try:
+                container.upload_blob(name=name, data=body, content_settings=_content_settings(_INDEX_CACHE_CONTROL), **options)
+            except (ResourceExistsError, ResourceModifiedError):
+                continue
+            try:
+                self._write_local(name, body)
+            except OSError:
+                log.warning("local mirror failed after durable upload of %s", name, exc_info=True)
+            return document
+        raise RuntimeError(f"concurrent updates to {name} did not settle")
+
+    async def update_json(
+        self, name: str, update: Callable[[Any], dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Atomically update an operational JSON document."""
+        return await asyncio.to_thread(self._update_json, name, update)
 
     def _read_published(self, slug: str) -> dict[str, Any] | None:
         """The stored JSON for a published article, or ``None``.
