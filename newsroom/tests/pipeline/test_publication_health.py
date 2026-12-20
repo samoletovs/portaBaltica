@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -309,6 +310,37 @@ def test_monitor_reads_the_configured_report_with_oidc_and_storage_login(tmp_pat
         )
         assert result.returncode == 0, result.stderr
         assert json.loads((tmp_path / "report.json").read_text()) == {}
+
+
+def _judge_script() -> str:
+    root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((root / ".github/workflows/publication-alert.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["check"]["steps"] if s.get("id") == "judge")
+    return re.search(r"<<'PY'\n(.*?)\nPY\b", step["run"], re.S).group(1)
+
+
+@pytest.mark.parametrize(("headline", "accepted"), [
+    ("Newsroom timer missed its 2026-12-12 11:00 UTC run", True),
+    ("Newsroom run is current; publication history starts with the next run", True),
+    ("Newsroom run failed: collect_open_data, generate", True),
+    ("normal\nalert=false", False),
+    ("alert=false", False),
+    ("<b>x</b>", False),
+    ("", False),
+])
+def test_judge_step_passes_on_only_plain_headlines(tmp_path, headline, accepted):
+    (tmp_path / "verdict.json").write_text(json.dumps({"alert": True, "headline": headline}), encoding="utf-8")
+    output = tmp_path / "output.txt"
+    result = subprocess.run([sys.executable, "-c", _judge_script()], cwd=tmp_path,
+                            env={**os.environ, "GITHUB_OUTPUT": str(output)},
+                            capture_output=True, text=True)
+    assert (result.returncode == 0) is accepted, result.stderr
+    written = output.read_text(encoding="utf-8").splitlines() if output.exists() else []
+    if accepted:
+        assert written == ["alert=true", f"headline={headline}",
+                           f"message=portaBaltica newsroom: {headline}."]
+    else:
+        assert written == []
 
 
 def test_successful_report_file_is_assessed(monkeypatch, capsys, tmp_path):

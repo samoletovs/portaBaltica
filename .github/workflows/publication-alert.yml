@@ -3,8 +3,17 @@ name: Newsroom publication alert
 # Tell somebody when the newsroom stops publishing as it should.
 #
 # Read the report from the Function App's configured storage account and
-# container using GitHub's existing federated Azure identity. This avoids
-# relying on anonymous access to the private articles container.
+# container with the repository's existing Azure identity, so the monitor does
+# not depend on anonymous access to the articles container (main.bicep declares
+# it private). No new credential or role is needed. Verified 2026-12-20 with
+# `az ad app federated-credential list` and `az role assignment list`:
+#   - secrets.AZURE_CLIENT_ID is the CI principal `portabaltica-github-deploy`
+#     (AGENTS.md). It trusts only `repo:samoletovs/portaBaltica:ref:refs/heads/master`,
+#     so only runs on master (schedule, push, dispatch) can sign in.
+#   - It holds Website Contributor on `portabaltica-func` (reads the storage app
+#     settings) and Storage Blob Data Contributor on `stportabalticabpmff5so`
+#     (downloads runs/latest.json). This job only reads.
+#   - visit-stats.yml already signs in with this identity on a schedule.
 #
 # Daily at 16:37 UTC. The check alerts when no timer run finished after the
 # latest slot of the report's own `schedule`, with 30 minutes of grace. A timer
@@ -89,13 +98,15 @@ jobs:
           set -euo pipefail
           python -m newsroom.pipeline.publication_health --report-file report.json --zero-day-threshold "$ZERO_DAY_THRESHOLD" > verdict.json
           python - <<'PY'
-          import json, os
+          import json, os, re
           with open("verdict.json", encoding="utf-8") as f:
               verdict = json.load(f)
           if type(verdict.get("alert")) is not bool or not isinstance(verdict.get("headline"), str):
               raise ValueError("invalid publication health verdict")
           headline = verdict["headline"]
-          if not headline or "\n" in headline or "\r" in headline:
+          # Only the plain text that publication_health writes may reach
+          # GITHUB_OUTPUT and the notifier.
+          if not re.fullmatch(r"[A-Za-z0-9 ,.:;_-]{1,160}", headline):
               raise ValueError("invalid publication health headline")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"alert={str(verdict['alert']).lower()}", file=output)
